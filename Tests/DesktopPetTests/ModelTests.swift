@@ -161,6 +161,7 @@ final class ModelTests: FakeDesktopTestCase {
 
     func testSoundPlayer() throws {
         let player = SoundPlayer()
+        player.start = { _ in true }
         player.play(sound(Data("no sound".utf8)))
         XCTAssertTrue(player.players.isEmpty)
         player.enabled = false
@@ -181,10 +182,52 @@ final class ModelTests: FakeDesktopTestCase {
         player.players.values.forEach { $0.stop() }
     }
 
+    /// These used to count as playing forever, so that after 16 of them no sound played at all.
+    func testSoundsThatFailDoNotPileUp() throws {
+        let player = SoundPlayer()
+        player.start = { _ in false }
+        for _ in 0..<(2 * PetLimits.maxSoundsPlaying) { player.play(sound(silence)) }
+        XCTAssertTrue(player.players.isEmpty)
+        player.start = { _ in true }
+        player.play(sound(silence))
+        let p = try XCTUnwrap(player.players.values.first)
+        player.audioPlayerDecodeErrorDidOccur(p, error: nil)
+        XCTAssertTrue(player.players.isEmpty)
+    }
+
+    /// Stands in for playing, so the test needs no audio device.
+    private final class StoppablePlayer: AVAudioPlayer {
+        static var stops = 0
+        override func stop() { Self.stops += 1; super.stop() }
+    }
+
+    func testDisablingStopsSounds() throws {
+        let player = SoundPlayer()
+        player.start = { _ in true }
+        player.make = { try StoppablePlayer(data: $0) }
+        StoppablePlayer.stops = 0
+        player.play(PetSound(animationID: 1, probability: 100, loop: 1000, data: silence))
+        player.play(sound(silence))
+        player.enabled = true
+        XCTAssertEqual(player.players.count, 2, "still on: nothing stops")
+        player.enabled = false
+        XCTAssertTrue(player.players.isEmpty)
+        XCTAssertEqual(StoppablePlayer.stops, 2)
+    }
+
+    func testDefaultStartPlays() throws {
+        let p = try AVAudioPlayer(data: silence)
+        p.volume = 0
+        XCTAssertEqual(SoundPlayer().start(p), p.isPlaying)
+        p.stop()
+    }
+
     func testStartSound() {
         let player = SoundPlayer.shared
+        let start = player.start
+        player.start = { _ in true }
         player.enabled = true
-        defer { player.enabled = false }
+        defer { player.enabled = false; player.start = start }
         let p = pet(animation(1))
         let before = player.players.count
         p.sounds = [1: sound(silence, probability: 0)]

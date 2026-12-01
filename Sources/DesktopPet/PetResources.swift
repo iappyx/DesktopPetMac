@@ -49,21 +49,40 @@ final class SpriteSheet {
 final class SoundPlayer: NSObject, AVAudioPlayerDelegate {
     static let shared = SoundPlayer()
     var volume: Float = 0.5
-    var enabled = true
+    var enabled = true {
+        didSet { if !enabled { stopAll() } }
+    }
+    /// Tests replace these, since starting fails on machines without an audio device.
+    var make: (Data) throws -> AVAudioPlayer = { try AVAudioPlayer(data: $0) }
+    var start: (AVAudioPlayer) -> Bool = { $0.play() }
     private(set) var players: [ObjectIdentifier: AVAudioPlayer] = [:]
 
     func play(_ sound: PetSound) {
         guard enabled, volume > 0, players.count < PetLimits.maxSoundsPlaying else { return }
         do {
-            let p = try AVAudioPlayer(data: sound.data)
+            let p = try make(sound.data)
             p.volume = volume
             p.numberOfLoops = max(0, sound.loop)
             p.delegate = self
             players[ObjectIdentifier(p)] = p
-            p.play()
+            // A sound that does not start never finishes either, so it must not count as playing.
+            if !start(p) {
+                players.removeValue(forKey: ObjectIdentifier(p))
+                NSLog("DesktopPet: cannot start sound")
+            }
         } catch {
             NSLog("DesktopPet: cannot play sound: \(error)")
         }
+    }
+
+    private func stopAll() {
+        players.values.forEach { $0.stop() }
+        players.removeAll()
+    }
+
+    func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
+        player.stop()
+        players.removeValue(forKey: ObjectIdentifier(player))
     }
 
     func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
