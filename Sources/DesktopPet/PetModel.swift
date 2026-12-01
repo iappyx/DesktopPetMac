@@ -68,7 +68,7 @@ struct PetSequence {
     var action = ""
 
     func calculateTotalSteps(_ ctx: ExpressionContext) -> Int {
-        return frames.count + (frames.count - repeatFrom) * repeatCount.get(ctx)
+        return PetLimits.steps(frames.count + (frames.count - repeatFrom) * repeatCount.get(ctx))
     }
 }
 

@@ -28,7 +28,7 @@ Releases are built by GitHub Actions (`.github/workflows/release.yml`) whenever 
 
 Requires macOS 12+ and Xcode command line tools (`xcode-select --install`).
 `build-app.sh` also generates the app icon from the upstream esheep64 pet icon with
-`Resources/make-icon.py`, which needs Pillow (`pip3 install pillow`) and an internet connection;
+`Resources/make-icon.py`, which needs Pillow (`pip3 install -r Resources/requirements.txt`) and an internet connection;
 without them the app is built without an icon.
 
 ```bash
@@ -37,7 +37,15 @@ swift run                      # debug build, runs immediately
 open DesktopPet.app
 ```
 
-You can also start it with a pet file: `swift run DesktopPet /path/to/animations.xml`.
+Run the app tests (needs Xcode, for XCTest) with `swift test`, and the tests of `build-app.sh`, `make-icon.py` and
+the workflows (need Pillow) with `python3 -m unittest discover -s Tests/scripts`.
+
+You can also start it with a pet file: `swift run DesktopPet /path/to/animations.xml`. This does not work with
+`DesktopPet.app`, whose sandbox can open only files picked through *Pet → Open animations.xml…*.
+
+`build-app.sh` signs the app with the sandbox (`Resources/DesktopPet.entitlements`) and hardened runtime. The
+signature is ad-hoc unless you set `SIGN_IDENTITY` to a certificate in your keychain. At its first launch the
+sandboxed app takes over the settings and pet cache of earlier versions.
 
 The app lives in the **menu bar** (no Dock icon). From there you can add more pets,
 switch between the pets from the upstream pet list, open any `animations.xml`, change the pixel size,
@@ -69,9 +77,13 @@ Not ported: the pet editor, the Windows-Store/UWP project, auto-update, and the
   code; conversion to AppKit's bottom-left space happens in `DesktopGeometry`.
 * **No pets are included in this repository.** Like the Windows version, the app reads the pet list
   (`Pets/pets.json`) from the upstream repository and downloads a pet's `animations.xml` the first time
-  you pick it (`PetCatalog.swift`). Downloads are cached in `~/Library/Application Support/DesktopPet/Pets/`,
+  you pick it (`PetCatalog.swift`). Downloads are cached in `DesktopPet/Pets/` in Application Support
+  (for the sandboxed app, inside `~/Library/Containers/org.desktoppet.mac/Data/`; for `swift run`, in `~/Library/`),
   so pets keep working offline; a pet is downloaded again when its `lastupdate` in the list changes.
   The first launch needs an internet connection. *Pet → Refresh pet list* checks for new pets.
+* Pet files are validated before use: size and structure limits, no DTDs, PNG sprites, PNG or ICO icons and
+  MP3 sounds (`PetLimits.swift`, `MediaCheck.swift`). Catalog pets must also declare the desktopPet XML namespace.
+* Not every pet has sounds; the default eSheep 64bit has none.
 * Any other `animations.xml` can be opened via *Pet → Open animations.xml…*.
 
 ## License

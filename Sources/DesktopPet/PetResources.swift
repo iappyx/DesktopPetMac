@@ -10,12 +10,17 @@ final class SpriteSheet {
     let icon: NSImage?
 
     init(pet: PetDefinition) throws {
+        guard MediaCheck.isSprite(pet.pngData) else { throw PetXMLError.invalid("sprite sheet (not a PNG, or too large)") }
         guard let source = NSImage(data: pet.pngData),
               let cg = source.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
             throw PetXMLError.missing("image/png (undecodable)")
         }
         let w = cg.width / pet.tilesX
         let h = cg.height / pet.tilesY
+        guard w >= 1, h >= 1, w <= PetLimits.maxFrameSide, h <= PetLimits.maxFrameSide,
+              pet.tilesX <= PetLimits.maxTiles / pet.tilesY else {
+            throw PetXMLError.invalid("sprite sheet size (tilesx/tilesy)")
+        }
         frameWidth = w
         frameHeight = h
         var list: [CGImage] = []
@@ -44,21 +49,40 @@ final class SpriteSheet {
 final class SoundPlayer: NSObject, AVAudioPlayerDelegate {
     static let shared = SoundPlayer()
     var volume: Float = 0.5
-    var enabled = true
-    private var players: [ObjectIdentifier: AVAudioPlayer] = [:]
+    var enabled = true {
+        didSet { if !enabled { stopAll() } }
+    }
+    /// Tests replace these, since starting fails on machines without an audio device.
+    var make: (Data) throws -> AVAudioPlayer = { try AVAudioPlayer(data: $0) }
+    var start: (AVAudioPlayer) -> Bool = { $0.play() }
+    private(set) var players: [ObjectIdentifier: AVAudioPlayer] = [:]
 
     func play(_ sound: PetSound) {
-        guard enabled, volume > 0 else { return }
+        guard enabled, volume > 0, players.count < PetLimits.maxSoundsPlaying else { return }
         do {
-            let p = try AVAudioPlayer(data: sound.data)
+            let p = try make(sound.data)
             p.volume = volume
             p.numberOfLoops = max(0, sound.loop)
             p.delegate = self
             players[ObjectIdentifier(p)] = p
-            p.play()
+            // A sound that does not start never finishes either, so it must not count as playing.
+            if !start(p) {
+                players.removeValue(forKey: ObjectIdentifier(p))
+                NSLog("DesktopPet: cannot start sound")
+            }
         } catch {
             NSLog("DesktopPet: cannot play sound: \(error)")
         }
+    }
+
+    private func stopAll() {
+        players.values.forEach { $0.stop() }
+        players.removeAll()
+    }
+
+    func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
+        player.stop()
+        players.removeValue(forKey: ObjectIdentifier(player))
     }
 
     func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {

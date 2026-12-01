@@ -6,9 +6,31 @@ import CoreGraphics
 /// AppKit uses bottom-left coordinates, so every NSWindow placement goes through these helpers.
 enum DesktopGeometry {
 
+    struct Screen {
+        var frame: NSRect
+        var visibleFrame: NSRect
+    }
+
+    // Where the desktop's state comes from. Tests replace these; the app uses the defaults.
+    static var screenProvider: () -> [Screen] = {
+        NSScreen.screens.map { Screen(frame: $0.frame, visibleFrame: $0.visibleFrame) }
+    }
+    static var windowProvider: (CGWindowListOption, CGWindowID) -> [[String: Any]]? = {
+        CGWindowListCopyWindowInfo($0, $1) as? [[String: Any]]
+    }
+    static var mouseProvider: () -> NSPoint = { NSEvent.mouseLocation }
+    static var screens: [Screen] { screenProvider() }
+
+    /// Forgets what was read from the desktop a moment ago.
+    static func resetCaches() {
+        cachedDockScreen = -1
+        cachedWindows = []
+        cachedAt = 0
+    }
+
     /// Height of the primary (menu-bar) display, needed to flip between AppKit and Quartz coordinates.
     static var primaryHeight: CGFloat {
-        return NSScreen.screens.first?.frame.height ?? 0
+        return screens.first?.frame.height ?? 0
     }
 
     /// Converts an AppKit (bottom-left) rect to a top-left rect.
@@ -23,13 +45,13 @@ enum DesktopGeometry {
 
     /// Mouse location in top-left coordinates.
     static var mouseLocation: CGPoint {
-        let p = NSEvent.mouseLocation
+        let p = mouseProvider()
         return CGPoint(x: p.x, y: primaryHeight - p.y)
     }
 
     /// Equivalent of Screen.Bounds (whole display).
     static func bounds(ofScreen index: Int) -> CGRect {
-        let screens = NSScreen.screens
+        let screens = self.screens
         guard !screens.isEmpty else { return CGRect(x: 0, y: 0, width: 1440, height: 900) }
         let s = screens[min(max(index, 0), screens.count - 1)]
         return topLeft(s.frame)
@@ -37,7 +59,7 @@ enum DesktopGeometry {
 
     /// Equivalent of Screen.WorkingArea (display minus menu bar and Dock).
     static func workingArea(ofScreen index: Int) -> CGRect {
-        let screens = NSScreen.screens
+        let screens = self.screens
         guard !screens.isEmpty else { return CGRect(x: 0, y: 0, width: 1440, height: 900) }
         let s = screens[min(max(index, 0), screens.count - 1)]
         return topLeft(s.visibleFrame)
@@ -66,7 +88,7 @@ enum DesktopGeometry {
         var dock = CGRect(x: b.minX, y: a.maxY, width: b.width, height: dockHeight)
 
         // Narrow it to the Dock's real horizontal extent if we can find its window.
-        if let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] {
+        if let list = windowProvider([.optionOnScreenOnly], kCGNullWindowID) {
             var best: CGRect?
             for info in list {
                 guard (info[kCGWindowOwnerName as String] as? String) == "Dock" else { continue }
@@ -101,13 +123,13 @@ enum DesktopGeometry {
     }
 
     static func screenIndex(containing p: CGPoint) -> Int? {
-        for (i, _) in NSScreen.screens.enumerated() where bounds(ofScreen: i).contains(p) { return i }
+        for (i, _) in screens.enumerated() where bounds(ofScreen: i).contains(p) { return i }
         return nil
     }
 
     /// Screen showing most of `rect`, or the closest one when it is on none (e.g. its display was removed).
     static func nearestScreenIndex(to rect: CGRect) -> Int {
-        let count = NSScreen.screens.count
+        let count = screens.count
         guard count > 1 else { return 0 }
         var best = 0
         var bestArea = -1.0
@@ -152,7 +174,7 @@ enum DesktopGeometry {
 
     private static func fetchWindows() -> [DesktopWindow] {
         let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
-        guard let list = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else { return [] }
+        guard let list = windowProvider(options, kCGNullWindowID) else { return [] }
         let myPID = ProcessInfo.processInfo.processIdentifier
         var result: [DesktopWindow] = []
         for info in list {
@@ -175,7 +197,7 @@ enum DesktopGeometry {
     /// Queries only that window, so it is cheap enough to call many times per second while following it.
     static func frame(ofWindow id: CGWindowID) -> CGRect? {
         guard id != 0,
-              let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]],
+              let list = windowProvider([.optionIncludingWindow], id),
               let info = list.first,
               (info[kCGWindowIsOnscreen as String] as? Bool) == true,
               let dict = info[kCGWindowBounds as String] as? NSDictionary,

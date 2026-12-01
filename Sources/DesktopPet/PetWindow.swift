@@ -15,51 +15,61 @@ final class PetWindow: NSWindow {
     let childDepth: Int
     weak var manager: PetManager?
 
-    // MARK: - Engine state (names follow the original)
+    // MARK: - Engine state (names follow the original; internal rather than private for the tests)
 
-    private var animationStep = 0
-    private var current: PetAnimation
-    private var currentWindow: DesktopGeometry.DesktopWindow?
-    private var currentWindowFrame = CGRect.zero
-    private var isMovingLeft = true
-    private var isDragging = false
-    private var isTossing = false
-    private var isLeaving = false
-    private var offsetY = 0.0
-    private var positionX = 0.0
-    private var positionY = 0.0
-    private var dragAnchor = CGPoint.zero
-    private var dragVelocity = DragVelocity()
-    private var tossForce = CGVector.zero
-    private var tossVertVel = 0.0
-    private var displayIndex = 0
-    private var killOpacity = 1.0
-    private var closed = false
-    private var intervalMs = 200
-    private let randS = Int.random(in: 10..<90)
-    private var parentX = -1
-    private var parentY = -1
-    private var parentFlipped = false
-    private var children: [PetWindow] = []
+    var animationStep = 0
+    var current: PetAnimation
+    var currentWindow: DesktopGeometry.DesktopWindow?
+    var currentWindowFrame = CGRect.zero
+    var isMovingLeft = true
+    var isDragging = false
+    var isTossing = false
+    var isLeaving = false
+    var offsetY = 0.0
+    var positionX = 0.0
+    var positionY = 0.0
+    var dragAnchor = CGPoint.zero
+    var dragVelocity = DragVelocity()
+    var tossForce = CGVector.zero
+    var tossVertVel = 0.0
+    var displayIndex = 0
+    var killOpacity = 1.0
+    var closed = false
+    var intervalMs = 200
+    let randS = Int.random(in: 10..<90)
+    var parentX = -1
+    var parentY = -1
+    var parentFlipped = false
+    var children: [PetWindow] = []
+    weak var parentPet: PetWindow?
+    /// Child windows alive across all pets, so a pet cannot flood the desktop with them.
+    private(set) static var liveChildren = 0
     var childPets: [PetWindow] { children }
+    #if DEBUG
+    /// Tests use this to stop a runaway spawn before each new child window exists.
+    static var willCreateChild: (() -> Void)?
+    #endif
 
-    private var timer: Timer?
+    var timer: Timer?
 
     // Smooth presentation (upstream #161): the engine moves positionX/Y once per animation frame; the window
     // glides between those positions on a separate ~60 Hz timer. Tossing and window following run there too.
-    private var motion = MotionTrack()
-    private var motionTimer: Timer?
-    private var tossUpdatedAt = 0.0
-    private var lastFollowCheck = 0.0
-    private var lastWindowMove = -1000.0
-    private static func now() -> Double { CACurrentMediaTime() * 1000 }
-    private let spriteLayer = CALayer()
-    private let petView: PetView
+    var motion = MotionTrack()
+    var motionTimer: Timer?
+    var tossUpdatedAt = 0.0
+    var lastFollowCheck = 0.0
+    var lastWindowMove = -1000.0
+    static func now() -> Double { CACurrentMediaTime() * 1000 }
+    let spriteLayer = CALayer()
+    let petView: PetView
 
     // MARK: - Init
 
     init(pet: PetDefinition, sprites: SpriteSheet, scale: Int, manager: PetManager?,
          parent: PetWindow? = nil) {
+        #if DEBUG
+        if parent != nil { Self.willCreateChild?() }
+        #endif
         self.pet = pet
         self.sprites = sprites
         self.scale = max(1, scale)
@@ -76,9 +86,11 @@ final class PetWindow: NSWindow {
                    styleMask: [.borderless], backing: .buffered, defer: false)
 
         if let p = parent {
+            parentPet = p
+            Self.liveChildren += 1
             displayIndex = p.displayIndex
-            parentX = Int(p.positionX)
-            parentY = Int(p.positionY)
+            parentX = PetLimits.int(p.positionX)
+            parentY = PetLimits.int(p.positionY)
             parentFlipped = !p.isMovingLeft
             isMovingLeft = p.isMovingLeft
         } else {
@@ -120,17 +132,17 @@ final class PetWindow: NSWindow {
 
     // MARK: - Screen helpers
 
-    private var screenBounds: CGRect { DesktopGeometry.bounds(ofScreen: displayIndex) }
-    private var screenArea: CGRect { DesktopGeometry.workingArea(ofScreen: displayIndex) }
-    private var petWidth: Double { Double(sprites.frameWidth * scale) }
-    private var petHeight: Double { Double(sprites.frameHeight * scale) }
+    var screenBounds: CGRect { DesktopGeometry.bounds(ofScreen: displayIndex) }
+    var screenArea: CGRect { DesktopGeometry.workingArea(ofScreen: displayIndex) }
+    var petWidth: Double { Double(sprites.frameWidth * scale) }
+    var petHeight: Double { Double(sprites.frameHeight * scale) }
 
     /// Bottom limit for the pet at its current x (Dock top or screen bottom).
-    private func floorY(dx: Double = 0) -> Double {
+    func floorY(dx: Double = 0) -> Double {
         return DesktopGeometry.floorY(onScreen: displayIndex, petMinX: positionX + dx, petMaxX: positionX + dx + petWidth) - petHeight
     }
 
-    private func context() -> ExpressionContext {
+    func context() -> ExpressionContext {
         let b = screenBounds
         let a = screenArea
         var c = ExpressionContext()
@@ -153,11 +165,12 @@ final class PetWindow: NSWindow {
 
     /// Port of FormPet.Play(): choose a spawn point and start.
     func play(forceSpawn: Int = -1) {
+        guard !closed else { return }           // a menu can outlive its pet
         stopTimer()
         animationStep = 0
         currentWindow = nil
-        if let m = manager, m.multiscreen, NSScreen.screens.count > 1 {
-            displayIndex = Int.random(in: 0..<NSScreen.screens.count)
+        if let m = manager, m.multiscreen, DesktopGeometry.screens.count > 1 {
+            displayIndex = Int.random(in: 0..<DesktopGeometry.screens.count)
         }
         let spawn: PetSpawn
         if forceSpawn >= 0 && forceSpawn < pet.spawns.count {
@@ -177,7 +190,7 @@ final class PetWindow: NSWindow {
         }
         offsetY = 0
         isLeaving = false
-        setNewAnimation(spawn.next)
+        setNewAnimation(max(0, spawn.next))     // a negative id would call play() again, forever
         applyPosition()
         alphaValue = 0
         orderFrontRegardless()
@@ -251,6 +264,10 @@ final class PetWindow: NSWindow {
         stopMotionTimer()
         for c in children { c.closePet() }
         children.removeAll()
+        if isChild {
+            Self.liveChildren -= 1
+            parentPet?.children.removeAll { $0 === self }
+        }
         orderOut(nil)
         close()
         manager?.petClosed(self)
@@ -258,7 +275,7 @@ final class PetWindow: NSWindow {
 
     // MARK: - Timer
 
-    private func scheduleTimer(ms: Int) {
+    func scheduleTimer(ms: Int) {
         stopTimer()
         let seconds = Double(max(1, ms)) / 1000.0
         timer = Timer.scheduledTimer(withTimeInterval: seconds, repeats: false) { [weak self] _ in
@@ -267,12 +284,12 @@ final class PetWindow: NSWindow {
         RunLoop.main.add(timer!, forMode: .common)
     }
 
-    private func stopTimer() {
+    func stopTimer() {
         timer?.invalidate()
         timer = nil
     }
 
-    private func tick() {
+    func tick() {
         guard !closed else { return }
         if animationStep < 0 { animationStep = 0 }
         nextStep()
@@ -283,7 +300,8 @@ final class PetWindow: NSWindow {
 
     // MARK: - Animation switching
 
-    private func setNewAnimation(_ id: Int) {
+    func setNewAnimation(_ id: Int) {
+        guard !closed else { return }           // nothing would ever close the children spawned here
         if pet.animationKill > 0 && current.id == pet.animationKill && !closed { return }
         if id < 0 {
             play()
@@ -294,9 +312,9 @@ final class PetWindow: NSWindow {
         current.updateValues(context())
         pet.startSound(id)
 
-        // Child pets spawned by this animation (max 5 levels deep).
+        // Child pets spawned by this animation (max 5 levels deep, and limited in total).
         if let infos = pet.children[id], childDepth < 5 {
-            for info in infos {
+            for info in infos where Self.liveChildren < PetLimits.maxChildWindows {
                 let child = PetWindow(pet: pet, sprites: sprites, scale: scale, manager: manager, parent: self)
                 children.append(child)
                 child.playChild(info)
@@ -306,7 +324,7 @@ final class PetWindow: NSWindow {
         showFrame(index: 0)
     }
 
-    private func showFrame(index: Int) {
+    func showFrame(index: Int) {
         let frames = current.sequence.frames
         guard !frames.isEmpty else { return }
         let i = min(max(index, 0), frames.count - 1)
@@ -316,52 +334,52 @@ final class PetWindow: NSWindow {
         CATransaction.commit()
     }
 
-    private func updateFlip() {
+    func updateFlip() {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         spriteLayer.transform = isMovingLeft ? CATransform3DIdentity : CATransform3DMakeScale(-1, 1, 1)
         CATransaction.commit()
     }
 
-    private func flipImages() {
+    func flipImages() {
         isMovingLeft.toggle()
         updateFlip()
     }
 
     /// Places the window at the engine position immediately (spawn, drag, resize, recovery).
-    private func applyPosition() {
+    func applyPosition() {
         motion.reset(CGPoint(x: positionX, y: positionY + offsetY), now: Self.now())
         render(Self.now())
     }
 
     /// Glides the window to the engine position over `ms` milliseconds (one animation step).
-    private func queueMotion(_ ms: Int) {
+    func queueMotion(_ ms: Int) {
         let now = Self.now()
         if !motion.initialized { motion.reset(CGPoint(x: frame.minX, y: DesktopGeometry.topLeft(frame).minY), now: now) }
         motion.move(to: CGPoint(x: positionX, y: positionY + offsetY), now: now, milliseconds: Double(ms))
         startMotionTimer()
     }
 
-    private func render(_ now: Double) {
+    func render(_ now: Double) {
         let p = motion.sample(now)
-        let r = CGRect(x: p.x.rounded(), y: p.y.rounded(), width: petWidth, height: petHeight)
+        let r = CGRect(x: PetLimits.coordinate(p.x.rounded()), y: PetLimits.coordinate(p.y.rounded()), width: petWidth, height: petHeight)
         let target = DesktopGeometry.appKit(r)
         if frame != target { setFrame(target, display: false) }
     }
 
-    private func startMotionTimer() {
+    func startMotionTimer() {
         guard motionTimer == nil, !closed else { return }
         let t = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in self?.motionTick() }
         RunLoop.main.add(t, forMode: .common)
         motionTimer = t
     }
 
-    private func stopMotionTimer() {
+    func stopMotionTimer() {
         motionTimer?.invalidate()
         motionTimer = nil
     }
 
-    private func motionTick() {
+    func motionTick() {
         guard !closed else { stopMotionTimer(); return }
         let now = Self.now()
         if isDragging { return }                  // drag positions come from mouse events
@@ -376,7 +394,7 @@ final class PetWindow: NSWindow {
     }
 
     /// Tracks the window the pet stands on. Polls fast while it is moving, slowly while it is still.
-    private func followWindowIfMoved(_ now: Double) {
+    func followWindowIfMoved(_ now: Double) {
         let interval = now - lastWindowMove < 500 ? 0.0 : 100.0
         guard now - lastFollowCheck >= interval, let w = currentWindow else { return }
         lastFollowCheck = now
@@ -389,7 +407,7 @@ final class PetWindow: NSWindow {
 
     /// Time-based toss physics (port of upstream AdvanceToss, #161). Force units stay "pixels per 30 ms";
     /// pauses are capped at 50 ms so a stalled UI cannot teleport the pet.
-    private func advanceToss(_ now: Double) {
+    func advanceToss(_ now: Double) {
         let dt = max(0, min(50, now - tossUpdatedAt)) / 30.0
         tossUpdatedAt = now
         if dt == 0 { return }
@@ -428,7 +446,7 @@ final class PetWindow: NSWindow {
     }
 
     /// Port of CheckFullScreen(): drop below a full-screen window instead of covering it.
-    private func checkFullScreen() {
+    func checkFullScreen() {
         if DesktopGeometry.hasFullscreenWindow(onScreen: displayIndex) {
             if level != .normal { level = .normal }
         } else if level != .floating {
@@ -438,7 +456,7 @@ final class PetWindow: NSWindow {
 
     // MARK: - The step function (port of NextStep)
 
-    private func nextStep() {
+    func nextStep() {
         let seq = current.sequence
         let frameCount = seq.frames.count
         guard frameCount > 0 else { return }
@@ -560,7 +578,7 @@ final class PetWindow: NSWindow {
                     newAnimation = true
                 }
             } else {
-                let windowTop = fallDetect(Int(y))
+                let windowTop = fallDetect(PetLimits.int(y))
                 if windowTop > 0 {
                     let next = pet.nextBorderAnimation(current.id, where: .window)
                     if next >= 0 {
@@ -669,7 +687,9 @@ final class PetWindow: NSWindow {
     // MARK: - Window interaction (ports of FallDetect / FollowWindow)
 
     /// Returns the top edge (global y) of a window the pet would land on while moving down by `dy`, or -1.
-    private func fallDetect(_ dy: Int) -> Int {
+    /// Unlike the original, which wants the pet 20 px below the top before it lands, this asks whether the whole pet
+    /// fits below the menu bar when it stands there. The menu bar made the original rule skip ordinary windows.
+    func fallDetect(_ dy: Int) -> Int {
         checkFullScreen()
         let area = screenArea
         let bottom = positionY + petHeight
@@ -677,7 +697,7 @@ final class PetWindow: NSWindow {
             let rct = w.frame
             if bottom < Double(rct.minY) && bottom + Double(dy) >= Double(rct.minY) &&
                 positionX >= Double(rct.minX) - petWidth / 2 && positionX + petWidth <= Double(rct.maxX) + petWidth / 2 &&
-                positionY > 20 + Double(area.minY) {
+                Double(rct.minY) - petHeight >= Double(area.minY) {
                 if !DesktopGeometry.isTopEdgeCovered(of: w, atX: positionX, width: petWidth) {
                     currentWindow = w
                     currentWindowFrame = rct
@@ -688,7 +708,7 @@ final class PetWindow: NSWindow {
         return -1
     }
 
-    private func followWindow(newFrame rct: CGRect) {
+    func followWindow(newFrame rct: CGRect) {
         let old = currentWindowFrame
         let ratio = old.width > 0 ? Double(rct.width / old.width) : 1
         let dy = Double(rct.minY - old.minY)
@@ -725,7 +745,7 @@ final class PetWindow: NSWindow {
         updateDragPosition(at: event.timestamp)
     }
 
-    private func updateDragPosition(at time: TimeInterval) {
+    func updateDragPosition(at time: TimeInterval) {
         let m = DesktopGeometry.mouseLocation
         positionX = Double(m.x - dragAnchor.x)
         positionY = Double(m.y - dragAnchor.y)
@@ -757,6 +777,10 @@ final class PetWindow: NSWindow {
     }
 
     func petRightClick(_ event: NSEvent) {
+        NSMenu.popUpContextMenu(contextMenu(), with: event, for: petView)
+    }
+
+    func contextMenu() -> NSMenu {
         let menu = NSMenu()
         let title = NSMenuItem(title: "\(pet.petName) – \(current.name) (#\(current.id))", action: nil, keyEquivalent: "")
         title.isEnabled = false
@@ -797,12 +821,12 @@ final class PetWindow: NSWindow {
         debugEntry.submenu = debug
         menu.addItem(debugEntry)
 
-        NSMenu.popUpContextMenu(menu, with: event, for: petView)
+        return menu
     }
 
-    @objc private func menuRemove() { kill() }
-    @objc private func menuJump(_ sender: NSMenuItem) { setNewAnimation(sender.tag) }
-    @objc private func menuSpawn(_ sender: NSMenuItem) { play(forceSpawn: sender.tag) }
+    @objc func menuRemove() { kill() }
+    @objc func menuJump(_ sender: NSMenuItem) { setNewAnimation(sender.tag) }
+    @objc func menuSpawn(_ sender: NSMenuItem) { play(forceSpawn: sender.tag) }
 }
 
 /// Content view forwarding mouse events to the pet window.
