@@ -18,7 +18,7 @@ cp LICENSE "$APP/Contents/Resources/LICENSE"
 # an earlier generated icon is kept if that fails, otherwise the app is built without one.
 ICON="Resources/DesktopPet.icns"
 if [ ! -f "$ICON" ] || [ Resources/make-icon.py -nt "$ICON" ]; then
-    python3 Resources/make-icon.py || echo "warning: could not generate $ICON (offline, or pip3 install pillow)"
+    python3 Resources/make-icon.py || echo "warning: could not generate $ICON (see the error above)"
 fi
 [ -f "$ICON" ] && cp "$ICON" "$APP/Contents/Resources/"
 cat > "$APP/Contents/Info.plist" <<PLIST

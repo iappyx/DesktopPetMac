@@ -21,7 +21,7 @@ swift test --filter SecurityTests/testDeepXML
 
 There is no linter configuration.
 
-`build-app.sh` runs `Resources/make-icon.py`, which needs Pillow and network access; if it fails, the app is built without an icon. Pushing a `v*` tag makes `.github/workflows/release.yml` build and publish a GitHub Release.
+`build-app.sh` runs `Resources/make-icon.py`, which needs Pillow (hash-pinned in `Resources/requirements.txt`) and network access to an icon pinned by commit and SHA-256; if it fails, the app is built without an icon. Pushing a `v*` tag makes `.github/workflows/release.yml` build and publish a GitHub Release. Its build job has a read-only token and only the publish job can write. Keep actions pinned to full commit hashes.
 
 ## Architecture
 

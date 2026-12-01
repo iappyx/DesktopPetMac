@@ -28,7 +28,7 @@ Releases are built by GitHub Actions (`.github/workflows/release.yml`) whenever 
 
 Requires macOS 12+ and Xcode command line tools (`xcode-select --install`).
 `build-app.sh` also generates the app icon from the upstream esheep64 pet icon with
-`Resources/make-icon.py`, which needs Pillow (`pip3 install pillow`) and an internet connection;
+`Resources/make-icon.py`, which needs Pillow (`pip3 install -r Resources/requirements.txt`) and an internet connection;
 without them the app is built without an icon.
 
 ```bash
