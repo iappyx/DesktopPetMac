@@ -77,8 +77,8 @@ final class PetWindow: NSWindow {
 
         if let p = parent {
             displayIndex = p.displayIndex
-            parentX = Int(p.positionX)
-            parentY = Int(p.positionY)
+            parentX = PetLimits.int(p.positionX)
+            parentY = PetLimits.int(p.positionY)
             parentFlipped = !p.isMovingLeft
             isMovingLeft = p.isMovingLeft
         } else {
@@ -177,7 +177,7 @@ final class PetWindow: NSWindow {
         }
         offsetY = 0
         isLeaving = false
-        setNewAnimation(spawn.next)
+        setNewAnimation(max(0, spawn.next))     // a negative id would call play() again, forever
         applyPosition()
         alphaValue = 0
         orderFrontRegardless()
@@ -344,7 +344,7 @@ final class PetWindow: NSWindow {
 
     private func render(_ now: Double) {
         let p = motion.sample(now)
-        let r = CGRect(x: p.x.rounded(), y: p.y.rounded(), width: petWidth, height: petHeight)
+        let r = CGRect(x: PetLimits.coordinate(p.x.rounded()), y: PetLimits.coordinate(p.y.rounded()), width: petWidth, height: petHeight)
         let target = DesktopGeometry.appKit(r)
         if frame != target { setFrame(target, display: false) }
     }
@@ -560,7 +560,7 @@ final class PetWindow: NSWindow {
                     newAnimation = true
                 }
             } else {
-                let windowTop = fallDetect(Int(y))
+                let windowTop = fallDetect(PetLimits.int(y))
                 if windowTop > 0 {
                     let next = pet.nextBorderAnimation(current.id, where: .window)
                     if next >= 0 {

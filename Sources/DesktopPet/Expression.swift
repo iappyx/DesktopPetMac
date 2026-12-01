@@ -37,8 +37,7 @@ enum Num {
         switch self {
         case .int(let i): return i
         case .double(let d):
-            if d.isNaN || d.isInfinite { return 0 }
-            return Int(d.rounded(.towardZero))
+            return PetLimits.int(d)
         }
     }
 
@@ -48,8 +47,8 @@ enum Num {
             case "+": return .int(x &+ y)
             case "-": return .int(x &- y)
             case "*": return .int(x &* y)
-            case "/": return .int(y == 0 ? 0 : x / y)
-            case "%": return .int(y == 0 ? 0 : x % y)
+            case "/": return .int(y == 0 ? 0 : x.dividedReportingOverflow(by: y).partialValue)
+            case "%": return .int(y == 0 ? 0 : x.remainderReportingOverflow(dividingBy: y).partialValue)
             default: return .int(0)
             }
         }
@@ -98,7 +97,7 @@ struct Expression {
         var text = source.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.isEmpty { return 0 }
         // Fast path: plain integer.
-        if let i = Int(text) { return i }
+        if let i = Int(text) { return PetLimits.value(i) }
 
         // When a child is placed relative to a flipped parent, mirror imageW (same trick as the original).
         if ctx.parentFlipped {
@@ -111,7 +110,7 @@ struct Expression {
 
         var parser = Parser(tokens: tokenize(text), ctx: ctx)
         let v = parser.parseExpression()
-        return v.asInt
+        return PetLimits.value(v.asInt)
     }
 
     static func tokenize(_ text: String) -> [Token] {
@@ -155,6 +154,7 @@ struct Expression {
     struct Parser {
         var tokens: [Token]
         var pos = 0
+        private var depth = 0
         let ctx: ExpressionContext
 
         init(tokens: [Token], ctx: ExpressionContext) {
@@ -185,7 +185,14 @@ struct Expression {
             return lhs
         }
 
+        /// Every recursion (parentheses, Convert, sign chains) passes through here, so this bounds the stack.
         mutating func parseUnary() -> Num {
+            guard depth < PetLimits.maxExpressionDepth else {
+                pos = tokens.count      // abandon the expression
+                return .int(0)
+            }
+            depth += 1
+            defer { depth -= 1 }
             if let t = current, case .op(let c) = t {
                 if c == "-" { advance(); return Num.binary("-", .int(0), parseUnary()) }
                 if c == "+" { advance(); return parseUnary() }

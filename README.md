@@ -37,6 +37,8 @@ swift run                      # debug build, runs immediately
 open DesktopPet.app
 ```
 
+Run the tests (needs Xcode, for XCTest) with `swift test`.
+
 You can also start it with a pet file: `swift run DesktopPet /path/to/animations.xml`.
 
 The app lives in the **menu bar** (no Dock icon). From there you can add more pets,

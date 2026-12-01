@@ -322,6 +322,13 @@ final class PetManager: NSObject {
         return scroll
     }
 
+    /// READMEs are downloaded, so only web links are clickable: file:, smb:, shortcuts: and other app schemes
+    /// could open local apps or contact other servers.
+    static func isWebLink(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased() else { return false }
+        return (scheme == "https" || scheme == "http") && url.host?.isEmpty == false
+    }
+
     /// Small Markdown renderer for pet READMEs: headings, bullet lists, bold/italic/code and links
     /// (inline Markdown via AttributedString), plus bare URLs. The first "# Title" is dropped, since the
     /// dialog already shows the pet's title.
@@ -369,11 +376,16 @@ final class PetManager: NSObject {
             }
             // Make relative links absolute, and link bare URLs.
             parsed.enumerateAttribute(.link, in: range) { value, r, _ in
-                if let url = value as? URL { parsed.addAttribute(.link, value: url.absoluteURL, range: r) }
+                guard value != nil else { return }
+                if let url = (value as? URL)?.absoluteURL, isWebLink(url) {
+                    parsed.addAttribute(.link, value: url, range: r)
+                } else {
+                    parsed.removeAttribute(.link, range: r)
+                }
             }
             if let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) {
                 for match in detector.matches(in: parsed.string, range: range) {
-                    if let url = match.url, parsed.attribute(.link, at: match.range.location, effectiveRange: nil) == nil {
+                    if let url = match.url, isWebLink(url), parsed.attribute(.link, at: match.range.location, effectiveRange: nil) == nil {
                         parsed.addAttribute(.link, value: url, range: match.range)
                     }
                 }

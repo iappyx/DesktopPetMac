@@ -16,6 +16,10 @@ final class SpriteSheet {
         }
         let w = cg.width / pet.tilesX
         let h = cg.height / pet.tilesY
+        guard w >= 1, h >= 1, w <= PetLimits.maxFrameSide, h <= PetLimits.maxFrameSide,
+              pet.tilesX <= PetLimits.maxTiles / pet.tilesY else {
+            throw PetXMLError.invalid("sprite sheet size (tilesx/tilesy)")
+        }
         frameWidth = w
         frameHeight = h
         var list: [CGImage] = []

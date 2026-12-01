@@ -38,6 +38,8 @@ final class PetCatalog {
     private(set) var entries: [Entry] = []
     private var titles: [String: CachedTitle] = [:]
     private var iconCache: [String: NSImage] = [:]
+    /// Short descriptions by folder (nil = none), since the menu asks for all of them on every rebuild.
+    private var descriptionCache: [String: String?] = [:]
     private let session: URLSession
 
     init() {
@@ -152,20 +154,28 @@ final class PetCatalog {
     }
 
     func fetchMissingReadmes(completion: @escaping () -> Void) {
-        fetchMissing(file: "README.md", maxBytes: 64 * 1024, completion: completion) { _, data in
-            String(data: data, encoding: .utf8) != nil
+        fetchMissing(file: "README.md", maxBytes: 64 * 1024, completion: completion) { [weak self] folder, data in
+            guard String(data: data, encoding: .utf8) != nil else { return false }
+            self?.descriptionCache.removeValue(forKey: folder)
+            return true
         }
     }
 
     /// First sentence of the README's "Description" section (or of its first paragraph), as plain text.
     func shortDescription(_ folder: String) -> String? {
-        guard let md = readme(folder) else { return nil }
+        if let cached = descriptionCache[folder] { return cached }
+        let text = readme(folder).flatMap(Self.summarize)
+        descriptionCache.updateValue(text, forKey: folder)
+        return text
+    }
+
+    static func summarize(_ md: String) -> String? {
         var lines = md.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }
         if let i = lines.firstIndex(where: { $0.lowercased().hasPrefix("## description") }) {
             lines = Array(lines[(i + 1)...])
         }
         let paragraph = lines.drop { $0.isEmpty || $0.hasPrefix("#") }.prefix { !$0.isEmpty && !$0.hasPrefix("#") }
-        var text = Self.plainText(paragraph.joined(separator: " "))
+        var text = plainText(paragraph.joined(separator: " "))
         // A sentence ends at . ! or ? followed by a capital letter or the end ("Negima! mascots." is one sentence).
         if let end = text.range(of: #"[.!?](?=\s+[A-Z]|\s*$)"#, options: .regularExpression) {
             text = String(text[..<end.upperBound]).trimmingCharacters(in: .whitespaces)
@@ -176,7 +186,9 @@ final class PetCatalog {
 
     /// Removes Markdown link and emphasis syntax: "[text](url)" -> "text", "**x**" -> "x".
     static func plainText(_ md: String) -> String {
-        var s = md.replacingOccurrences(of: #"!?\[([^\]]*)\]\([^)]*\)"#, with: "$1", options: .regularExpression)
+        // The regex takes quadratic time on input like "[[[[…", so bound its length (in scalars, not graphemes).
+        let bounded = String(String.UnicodeScalarView(md.unicodeScalars.prefix(PetLimits.maxDescriptionScalars)))
+        var s = bounded.replacingOccurrences(of: #"!?\[([^\]]*)\]\([^)]*\)"#, with: "$1", options: .regularExpression)
         for mark in ["**", "__", "`"] { s = s.replacingOccurrences(of: mark, with: "") }
         return s.trimmingCharacters(in: .whitespaces)
     }
@@ -286,7 +298,8 @@ final class PetCatalog {
             guard let self = self else { return }
             do {
                 let data = try result.get()
-                let def = try PetXML.load(data: data)     // only cache files that actually parse
+                let def = try PetXML.load(data: data)     // only cache files that actually load
+                _ = try SpriteSheet(pet: def)
                 let dir = self.folderURL(folder)
                 try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
                 let xml = dir.appendingPathComponent("animations.xml")

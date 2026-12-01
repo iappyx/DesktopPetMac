@@ -21,24 +21,34 @@ final class XMLNode {
     }
     func childInt(_ name: String, _ def: Int = 0) -> Int {
         guard let t = childText(name) else { return def }
-        return Int(t) ?? Int(Double(t) ?? Double(def))
+        return PetLimits.value(Int(t) ?? PetLimits.int(Double(t) ?? Double(def)))
     }
     func childDouble(_ name: String, _ def: Double) -> Double {
         guard let t = childText(name) else { return def }
-        return Double(t) ?? def
+        guard let d = Double(t), d.isFinite else { return def }
+        return max(-Double(PetLimits.maxValue), min(Double(PetLimits.maxValue), d))
     }
     func attrInt(_ name: String, _ def: Int = 0) -> Int {
         guard let t = attributes[name] else { return def }
-        return Int(t) ?? def
+        return PetLimits.value(Int(t) ?? def)
     }
 }
 
 final class XMLTreeBuilder: NSObject, XMLParserDelegate {
     var root: XMLNode?
     private var current: XMLNode?
+    private var depth = 0
+    private(set) var tooDeep = false
 
     func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
                 qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
+        // Limit nesting: deep trees overflow the stack when their nodes are released.
+        guard !tooDeep, depth < PetLimits.maxXMLDepth else {
+            tooDeep = true
+            parser.abortParsing()
+            return
+        }
+        depth += 1
         // Strip any namespace prefix ("ns:animation" -> "animation").
         let name = elementName.split(separator: ":").last.map(String.init) ?? elementName
         let node = XMLNode(name: name, attributes: attributeDict)
@@ -53,6 +63,8 @@ final class XMLTreeBuilder: NSObject, XMLParserDelegate {
         if let s = String(data: CDATABlock, encoding: .utf8) { current?.text += s }
     }
     func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
+        guard !tooDeep else { return }
+        depth -= 1
         current = current?.parent
     }
 }
@@ -60,11 +72,13 @@ final class XMLTreeBuilder: NSObject, XMLParserDelegate {
 enum PetXMLError: Error, LocalizedError {
     case parse(String)
     case missing(String)
+    case invalid(String)
 
     var errorDescription: String? {
         switch self {
         case .parse(let s): return "XML parse error: \(s)"
         case .missing(let s): return "animations.xml is missing <\(s)>"
+        case .invalid(let s): return "animations.xml has an invalid \(s)"
         }
     }
 }
@@ -84,7 +98,9 @@ enum PetXML {
         let builder = XMLTreeBuilder()
         parser.delegate = builder
         parser.shouldProcessNamespaces = false
-        if !parser.parse() {
+        let parsed = parser.parse()
+        if builder.tooDeep { throw PetXMLError.parse("elements are nested too deeply") }
+        if !parsed {
             throw PetXMLError.parse(parser.parserError?.localizedDescription ?? "unknown")
         }
         guard let root = builder.root else { throw PetXMLError.missing("animations") }
@@ -146,7 +162,9 @@ enum PetXML {
                 ani.sequence.repeatCount = PetValue(seq.attributes["repeat"] ?? "0", ctx)
                 ani.sequence.repeatFrom = seq.attrInt("repeatfrom", 0)
                 ani.sequence.action = seq.childText("action") ?? ""
-                ani.sequence.frames = seq.all("frame").compactMap { Int($0.text.trimmingCharacters(in: .whitespacesAndNewlines)) }
+                ani.sequence.frames = seq.all("frame").compactMap {
+                    Int($0.text.trimmingCharacters(in: .whitespacesAndNewlines)).map(PetLimits.value)
+                }
                 ani.endAnimation = seq.all("next").map(parseNext)
             }
             if ani.sequence.frames.isEmpty { ani.sequence.frames = [0] }
@@ -157,7 +175,7 @@ enum PetXML {
             } else {
                 ani.sequence.totalSteps = n + n * rep
             }
-            ani.sequence.totalSteps = max(1, ani.sequence.totalSteps)
+            ani.sequence.totalSteps = max(1, PetLimits.steps(ani.sequence.totalSteps))
             if let b = node.child("border") {
                 ani.hasBorder = true
                 ani.endBorder = b.all("next").map(parseNext)
@@ -206,7 +224,7 @@ enum PetXML {
     }
 
     private static func parseNext(_ node: XMLNode) -> PetNext {
-        let id = Int(node.text.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 1
+        let id = PetLimits.value(Int(node.text.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 1)
         return PetNext(id: id, probability: node.attrInt("probability", 100), only: PetOnly.parse(node.attributes["only"]))
     }
 }
