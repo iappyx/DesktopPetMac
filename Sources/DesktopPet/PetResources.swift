@@ -50,7 +50,7 @@ final class SoundPlayer: NSObject, AVAudioPlayerDelegate {
     static let shared = SoundPlayer()
     var volume: Float = 0.5
     var enabled = true
-    private var players: [ObjectIdentifier: AVAudioPlayer] = [:]
+    private(set) var players: [ObjectIdentifier: AVAudioPlayer] = [:]
 
     func play(_ sound: PetSound) {
         guard enabled, volume > 0, players.count < PetLimits.maxSoundsPlaying else { return }
