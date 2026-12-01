@@ -13,7 +13,7 @@ swift run DesktopPet [/path/to/animations.xml]     # run, optionally with a loca
 VERSION=1.6.0 ./build-app.sh                       # override the bundle version
 ```
 
-`swift test` covers hostile pet files and READMEs; run one test with:
+`swift test` covers hostile pet files and READMEs, and that pet windows are limited, freed, and stay closed. When testing that those checks can fail, keep the window cap in `limitWindows`: a test left running without it once opened 46,405 windows and crashed WindowServer. Run one test with:
 
 ```bash
 swift test --filter SecurityTests/testDeepXML

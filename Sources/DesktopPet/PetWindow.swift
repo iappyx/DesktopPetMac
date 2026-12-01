@@ -165,6 +165,7 @@ final class PetWindow: NSWindow {
 
     /// Port of FormPet.Play(): choose a spawn point and start.
     func play(forceSpawn: Int = -1) {
+        guard !closed else { return }           // a menu can outlive its pet
         stopTimer()
         animationStep = 0
         currentWindow = nil
@@ -300,6 +301,7 @@ final class PetWindow: NSWindow {
     // MARK: - Animation switching
 
     private func setNewAnimation(_ id: Int) {
+        guard !closed else { return }           // nothing would ever close the children spawned here
         if pet.animationKill > 0 && current.id == pet.animationKill && !closed { return }
         if id < 0 {
             play()

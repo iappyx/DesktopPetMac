@@ -268,12 +268,16 @@ final class ValidationTests: XCTestCase {
 
     // MARK: - Child windows
 
-    func testChildWindowsAreLimitedAndReleased() throws {
-        _ = NSApplication.shared
-        XCTAssertEqual(PetWindow.liveChildren, 0)
-        // Without the limit, play() would not return until every child exists, and tens of thousands of windows
-        // can crash WindowServer. So the tree is small (3 children, 5 levels: 363 windows) and creating one
-        // window too many ends the process. This counts by itself because liveChildren may be what is broken.
+    /// Windows this process has in WindowServer, shown or not.
+    private var serverWindows: Int {
+        let all = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]] ?? []
+        return all.filter { ($0[kCGWindowOwnerPID as String] as? pid_t) == getpid() }.count
+    }
+
+    /// Without the limit, play() would not return until every child exists, and tens of thousands of windows
+    /// can crash WindowServer. So the tree is small (3 children, 5 levels: 363 windows) and creating one
+    /// window too many ends the process. This counts by itself because liveChildren may be what is broken.
+    private func limitWindows() {
         var created = 0
         PetWindow.willCreateChild = {
             created += 1
@@ -281,20 +285,77 @@ final class ValidationTests: XCTestCase {
             fputs("error: \(#file):\(#line): more than \(PetLimits.maxChildWindows) child windows\n", stderr)
             exit(1)
         }
-        defer { PetWindow.willCreateChild = nil }
+    }
+
+    private func petWithChildren() throws -> PetDefinition {
         let children = String(repeating: "<child animationid=\"1\"><next>1</next></child>", count: 3)
-        let pet = try PetXML.load(data: xml(extra: "<childs>\(children)</childs>"))
-        let window = PetWindow(pet: pet, sprites: try SpriteSheet(pet: pet), scale: 1, manager: nil)
-        window.play(forceSpawn: 0)
-        XCTAssertEqual(PetWindow.liveChildren, PetLimits.maxChildWindows)
-        let first = try XCTUnwrap(window.childPets.first)
-        let before = window.childPets.count
-        first.closePet()
-        first.closePet()
-        XCTAssertEqual(window.childPets.count, before - 1)
-        XCTAssertLessThan(PetWindow.liveChildren, PetLimits.maxChildWindows)
-        window.closePet()
+        return try PetXML.load(data: xml(extra: "<childs>\(children)</childs>"))
+    }
+
+    private func tree(_ w: PetWindow) -> [PetWindow] { [w] + w.childPets.flatMap(tree) }
+
+    func testChildWindowsAreLimitedAndReleased() throws {
+        _ = NSApplication.shared
         XCTAssertEqual(PetWindow.liveChildren, 0)
+        limitWindows()
+        defer { PetWindow.willCreateChild = nil }
+        let pet = try petWithChildren()
+        let sprites = try SpriteSheet(pet: pet)
+        let before = serverWindows
+        struct Weak { weak var window: PetWindow? }
+        var made: [Weak] = []
+        try autoreleasepool {
+            let window = PetWindow(pet: pet, sprites: sprites, scale: 1, manager: nil)
+            window.play(forceSpawn: 0)
+            XCTAssertEqual(PetWindow.liveChildren, PetLimits.maxChildWindows)
+            let all = tree(window)
+            made = all.map { Weak(window: $0) }
+            XCTAssertEqual(all.count, PetLimits.maxChildWindows + 1)
+            XCTAssertTrue(all.allSatisfy(\.isVisible))
+            // Proves that the count below can see a leak.
+            XCTAssertGreaterThanOrEqual(serverWindows - before, all.count)
+            let first = try XCTUnwrap(window.childPets.first)
+            let count = window.childPets.count
+            first.closePet()
+            first.closePet()
+            XCTAssertEqual(window.childPets.count, count - 1)
+            XCTAssertLessThan(PetWindow.liveChildren, PetLimits.maxChildWindows)
+            window.closePet()
+            XCTAssertEqual(PetWindow.liveChildren, 0)
+            XCTAssertFalse(all.contains(where: \.isVisible), "closed pets must not stay on screen")
+        }
+        // AppKit and WindowServer let go of windows a little late.
+        let deadline = Date().addingTimeInterval(5)
+        while made.contains(where: { $0.window != nil }) || serverWindows > before, Date() < deadline {
+            autoreleasepool { _ = RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.05)) }
+        }
+        XCTAssertEqual(made.filter { $0.window != nil }.count, 0, "pet windows were not freed")
+        XCTAssertLessThanOrEqual(serverWindows, before, "windows are left in WindowServer")
+    }
+
+    func testClosedPetStaysClosed() throws {
+        _ = NSApplication.shared
+        defer { PetWindow.willCreateChild = nil }
+        let pet = try petWithChildren()
+        let sprites = try SpriteSheet(pet: pet)
+        // What a context menu that outlived its pet can still call.
+        let item = NSMenuItem()
+        item.tag = 1
+        let spawn = NSMenuItem()
+        let calls: [(PetWindow) -> Void] = [
+            { $0.play(forceSpawn: 0) },
+            { _ = $0.perform(NSSelectorFromString("menuJump:"), with: item) },
+            { _ = $0.perform(NSSelectorFromString("menuSpawn:"), with: spawn) },
+        ]
+        for (i, call) in calls.enumerated() {
+            let window = PetWindow(pet: pet, sprites: sprites, scale: 1, manager: nil)
+            window.closePet()
+            limitWindows()
+            call(window)
+            XCTAssertFalse(window.isVisible, "call \(i)")
+            XCTAssertTrue(window.childPets.isEmpty, "call \(i)")
+            XCTAssertEqual(PetWindow.liveChildren, 0, "call \(i)")
+        }
     }
 
     // MARK: - Downloads
