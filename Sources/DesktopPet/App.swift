@@ -74,7 +74,7 @@ final class PetManager: NSObject {
     // MARK: - Loading
 
     func loadPet(at url: URL) throws {
-        let data = try Data(contentsOf: url)
+        let data = try PetXML.read(url)
         let def = try PetXML.load(data: data)
         let sh = try SpriteSheet(pet: def)
         removeAllPets()

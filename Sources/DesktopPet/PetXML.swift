@@ -3,13 +3,16 @@ import Foundation
 /// Minimal DOM built with Foundation's XMLParser.
 final class XMLNode {
     let name: String
+    let qualifiedName: String
     var attributes: [String: String]
     var text = ""
+    var textBytes = 0
     var children: [XMLNode] = []
     weak var parent: XMLNode?
 
-    init(name: String, attributes: [String: String]) {
+    init(name: String, qualifiedName: String, attributes: [String: String]) {
         self.name = name
+        self.qualifiedName = qualifiedName
         self.attributes = attributes
     }
 
@@ -38,32 +41,71 @@ final class XMLTreeBuilder: NSObject, XMLParserDelegate {
     var root: XMLNode?
     private var current: XMLNode?
     private var depth = 0
-    private(set) var tooDeep = false
+    private var elements = 0
+    /// Why the document was refused, if it was.
+    private(set) var rejection: String?
+
+    private func reject(_ parser: XMLParser, _ reason: String) {
+        if rejection == nil { rejection = reason }
+        parser.abortParsing()
+    }
+
+    /// Only these hold (base64) data; every other text and attribute is short.
+    private static let dataElements: Set<String> = ["png", "icon", "base64"]
+
+    private func append(_ parser: XMLParser, _ string: String) {
+        guard rejection == nil, let c = current else { return }
+        c.textBytes += string.utf8.count
+        guard Self.dataElements.contains(c.name) || c.textBytes <= PetLimits.maxTextBytes else {
+            reject(parser, "the text of <\(c.name)> is too long")
+            return
+        }
+        c.text += string
+    }
+
+    // Pets never need a DTD. PetXML also looks for DOCTYPE in the raw bytes; these cover other encodings.
+    func parser(_ parser: XMLParser, foundInternalEntityDeclarationWithName name: String, value: String?) {
+        reject(parser, "DTDs are not allowed")
+    }
+    func parser(_ parser: XMLParser, foundExternalEntityDeclarationWithName name: String, publicID: String?, systemID: String?) {
+        reject(parser, "DTDs are not allowed")
+    }
+    func parser(_ parser: XMLParser, foundUnparsedEntityDeclarationWithName name: String, publicID: String?,
+                systemID: String?, notationName: String?) {
+        reject(parser, "DTDs are not allowed")
+    }
+    func parser(_ parser: XMLParser, resolveExternalEntityName name: String, systemID: String?) -> Data? {
+        reject(parser, "external entities are not allowed")
+        return Data()
+    }
 
     func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
                 qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
         // Limit nesting: deep trees overflow the stack when their nodes are released.
-        guard !tooDeep, depth < PetLimits.maxXMLDepth else {
-            tooDeep = true
-            parser.abortParsing()
+        guard rejection == nil else { return }
+        guard depth < PetLimits.maxXMLDepth else { reject(parser, "elements are nested too deeply"); return }
+        depth += 1
+        elements += 1
+        guard elements <= PetLimits.maxXMLElements else { reject(parser, "too many elements"); return }
+        for (key, value) in attributeDict where key.utf8.count + value.utf8.count > PetLimits.maxTextBytes {
+            reject(parser, "an attribute is too long")
             return
         }
-        depth += 1
         // Strip any namespace prefix ("ns:animation" -> "animation").
         let name = elementName.split(separator: ":").last.map(String.init) ?? elementName
-        let node = XMLNode(name: name, attributes: attributeDict)
+        let node = XMLNode(name: name, qualifiedName: elementName, attributes: attributeDict)
         node.parent = current
         if let c = current { c.children.append(node) } else { root = node }
         current = node
     }
     func parser(_ parser: XMLParser, foundCharacters string: String) {
-        current?.text += string
+        append(parser, string)
     }
     func parser(_ parser: XMLParser, foundCDATA CDATABlock: Data) {
-        if let s = String(data: CDATABlock, encoding: .utf8) { current?.text += s }
+        if let s = String(data: CDATABlock, encoding: .utf8) { append(parser, s) }
     }
     func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
-        guard !tooDeep else { return }
+        guard rejection == nil else { return }
         depth -= 1
         current = current?.parent
     }
@@ -93,17 +135,53 @@ enum PetXML {
         return Data(base64Encoded: s)
     }
 
-    static func load(data: Data, imageW: Int = 0, imageH: Int = 0) throws -> PetDefinition {
+    /// Reads a local file, refusing oversized ones and anything that is not a regular file.
+    static func read(_ url: URL) throws -> Data {
+        let file = url.resolvingSymlinksInPath()
+        guard try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+            throw PetXMLError.parse("not a regular file")
+        }
+        let handle = try FileHandle(forReadingFrom: file)
+        defer { try? handle.close() }
+        let data = try handle.read(upToCount: PetLimits.maxPetBytes + 1) ?? Data()
+        guard data.count <= PetLimits.maxPetBytes else { throw PetXMLError.parse("the file is too large") }
+        return data
+    }
+
+    private static func hasDoctype(_ data: Data) -> Bool {
+        return [String.Encoding.utf8, .utf16LittleEndian, .utf16BigEndian].contains {
+            data.range(of: "<!DOCTYPE".data(using: $0)!) != nil
+        }
+    }
+
+    /// Catalog pets must declare the pet namespace; hand-made local files may leave it out.
+    private static func checkRoot(_ root: XMLNode, requireNamespace: Bool) throws {
+        guard root.name == "animations" else { throw PetXMLError.missing("animations") }
+        let prefix = root.qualifiedName.contains(":") ? String(root.qualifiedName.prefix { $0 != ":" }) : nil
+        let namespace = root.attributes[prefix.map { "xmlns:" + $0 } ?? "xmlns"]
+        if namespace == nil && !requireNamespace { return }
+        guard namespace == PetLimits.xmlNamespace else { throw PetXMLError.invalid("namespace") }
+    }
+
+    private static func limited(_ nodes: [XMLNode], _ max: Int, _ what: String) throws -> [XMLNode] {
+        guard nodes.count <= max else { throw PetXMLError.invalid("number of \(what)") }
+        return nodes
+    }
+
+    static func load(data: Data, requireNamespace: Bool = false) throws -> PetDefinition {
+        guard data.count <= PetLimits.maxPetBytes else { throw PetXMLError.parse("the file is too large") }
+        guard !hasDoctype(data) else { throw PetXMLError.parse("DTDs are not allowed") }
         let parser = XMLParser(data: data)
         let builder = XMLTreeBuilder()
         parser.delegate = builder
         parser.shouldProcessNamespaces = false
         let parsed = parser.parse()
-        if builder.tooDeep { throw PetXMLError.parse("elements are nested too deeply") }
+        if let reason = builder.rejection { throw PetXMLError.parse(reason) }
         if !parsed {
             throw PetXMLError.parse(parser.parserError?.localizedDescription ?? "unknown")
         }
         guard let root = builder.root else { throw PetXMLError.missing("animations") }
+        try checkRoot(root, requireNamespace: requireNamespace)
         return try build(root: root)
     }
 
@@ -116,7 +194,9 @@ enum PetXML {
             pet.petName = String((header.childText("petname") ?? "Pet").prefix(16))
             pet.version = header.childText("version") ?? ""
             pet.info = header.childText("info") ?? ""
-            if let ico = header.childText("icon") { pet.iconData = decodeBase64(ico) }
+            if let ico = header.childText("icon"), let data = decodeBase64(ico), MediaCheck.isIcon(data) {
+                pet.iconData = data
+            }
         }
 
         guard let image = root.child("image") else { throw PetXMLError.missing("image") }
@@ -131,7 +211,7 @@ enum PetXML {
         let ctx = ExpressionContext()
 
         guard let animations = root.child("animations") else { throw PetXMLError.missing("animations") }
-        for node in animations.all("animation") {
+        for node in try limited(animations.all("animation"), PetLimits.maxAnimations, "animations") {
             let id = node.attrInt("id")
             var ani = PetAnimation(id: id, name: node.childText("name") ?? "\(id)")
             switch ani.name {
@@ -189,7 +269,7 @@ enum PetXML {
         }
 
         if let spawns = root.child("spawns") {
-            for node in spawns.all("spawn") {
+            for node in try limited(spawns.all("spawn"), PetLimits.maxListEntries, "spawns") {
                 var s = PetSpawn(id: node.attrInt("id"), probability: node.attrInt("probability", 100))
                 s.x = PetValue(node.childText("x"), ctx)
                 s.y = PetValue(node.childText("y"), ctx)
@@ -199,7 +279,7 @@ enum PetXML {
         }
 
         if let childs = root.child("childs") {
-            for node in childs.all("child") {
+            for node in try limited(childs.all("child"), PetLimits.maxListEntries, "childs") {
                 let aid = node.attrInt("animationid")
                 var c = PetChild(animationID: aid)
                 c.x = PetValue(node.childText("x"), ctx)
@@ -210,9 +290,9 @@ enum PetXML {
         }
 
         if let sounds = root.child("sounds") {
-            for node in sounds.all("sound") {
+            for node in try limited(sounds.all("sound"), PetLimits.maxListEntries, "sounds") {
                 let aid = node.attrInt("animationid")
-                guard let b64 = node.childText("base64"), let data = decodeBase64(b64) else { continue }
+                guard let b64 = node.childText("base64"), let data = decodeBase64(b64), MediaCheck.isMP3(data) else { continue }
                 pet.sounds[aid] = PetSound(animationID: aid,
                                            probability: node.childInt("probability", 100),
                                            loop: node.childInt("loop", 0),

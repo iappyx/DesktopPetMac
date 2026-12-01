@@ -74,6 +74,8 @@ Not ported: the pet editor, the Windows-Store/UWP project, auto-update, and the
   you pick it (`PetCatalog.swift`). Downloads are cached in `~/Library/Application Support/DesktopPet/Pets/`,
   so pets keep working offline; a pet is downloaded again when its `lastupdate` in the list changes.
   The first launch needs an internet connection. *Pet → Refresh pet list* checks for new pets.
+* Pet files are validated before use: size and structure limits, no DTDs, PNG sprites, PNG or ICO icons and
+  MP3 sounds (`PetLimits.swift`, `MediaCheck.swift`). Catalog pets must also declare the desktopPet XML namespace.
 * Any other `animations.xml` can be opened via *Pet → Open animations.xml…*.
 
 ## License

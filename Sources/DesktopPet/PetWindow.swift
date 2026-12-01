@@ -41,6 +41,9 @@ final class PetWindow: NSWindow {
     private var parentY = -1
     private var parentFlipped = false
     private var children: [PetWindow] = []
+    private weak var parentPet: PetWindow?
+    /// Child windows alive across all pets, so a pet cannot flood the desktop with them.
+    private(set) static var liveChildren = 0
     var childPets: [PetWindow] { children }
 
     private var timer: Timer?
@@ -76,6 +79,8 @@ final class PetWindow: NSWindow {
                    styleMask: [.borderless], backing: .buffered, defer: false)
 
         if let p = parent {
+            parentPet = p
+            Self.liveChildren += 1
             displayIndex = p.displayIndex
             parentX = PetLimits.int(p.positionX)
             parentY = PetLimits.int(p.positionY)
@@ -251,6 +256,10 @@ final class PetWindow: NSWindow {
         stopMotionTimer()
         for c in children { c.closePet() }
         children.removeAll()
+        if isChild {
+            Self.liveChildren -= 1
+            parentPet?.children.removeAll { $0 === self }
+        }
         orderOut(nil)
         close()
         manager?.petClosed(self)
@@ -294,9 +303,9 @@ final class PetWindow: NSWindow {
         current.updateValues(context())
         pet.startSound(id)
 
-        // Child pets spawned by this animation (max 5 levels deep).
+        // Child pets spawned by this animation (max 5 levels deep, and limited in total).
         if let infos = pet.children[id], childDepth < 5 {
-            for info in infos {
+            for info in infos where Self.liveChildren < PetLimits.maxChildWindows {
                 let child = PetWindow(pet: pet, sprites: sprites, scale: scale, manager: manager, parent: self)
                 children.append(child)
                 child.playChild(info)

@@ -10,6 +10,7 @@ final class SpriteSheet {
     let icon: NSImage?
 
     init(pet: PetDefinition) throws {
+        guard MediaCheck.isSprite(pet.pngData) else { throw PetXMLError.invalid("sprite sheet (not a PNG, or too large)") }
         guard let source = NSImage(data: pet.pngData),
               let cg = source.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
             throw PetXMLError.missing("image/png (undecodable)")
@@ -52,7 +53,7 @@ final class SoundPlayer: NSObject, AVAudioPlayerDelegate {
     private var players: [ObjectIdentifier: AVAudioPlayer] = [:]
 
     func play(_ sound: PetSound) {
-        guard enabled, volume > 0 else { return }
+        guard enabled, volume > 0, players.count < PetLimits.maxSoundsPlaying else { return }
         do {
             let p = try AVAudioPlayer(data: sound.data)
             p.volume = volume

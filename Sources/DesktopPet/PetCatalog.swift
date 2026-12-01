@@ -22,11 +22,13 @@ final class PetCatalog {
         case badFolderName(String)
         case unknownPet(String)
         case http(Int, URL)
+        case tooLarge(URL)
 
         var errorDescription: String? {
             switch self {
             case .badFolderName(let f): return "Invalid pet folder name \"\(f)\"."
             case .unknownPet(let f): return "The pet \"\(f)\" is not in the pet list."
+            case .tooLarge(let url): return "Download is too large: \(url.absoluteString)"
             case .http(let code, let url): return "Download failed (HTTP \(code)): \(url.absoluteString)"
             }
         }
@@ -40,16 +42,17 @@ final class PetCatalog {
     private var iconCache: [String: NSImage] = [:]
     /// Short descriptions by folder (nil = none), since the menu asks for all of them on every rebuild.
     private var descriptionCache: [String: String?] = [:]
-    private let session: URLSession
+    private let loader: BoundedLoader
 
-    init() {
+    deinit { loader.invalidate() }
+
+    /// The parameters exist for tests; the app uses the defaults.
+    init(configuration: URLSessionConfiguration = .default, cacheRoot customRoot: URL? = nil) {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
-        cacheRoot = support.appendingPathComponent("DesktopPet/Pets", isDirectory: true)
-        let config = URLSessionConfiguration.default
-        config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        config.timeoutIntervalForRequest = 30
-        session = URLSession(configuration: config)
+        cacheRoot = customRoot ?? support.appendingPathComponent("DesktopPet/Pets", isDirectory: true)
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        loader = BoundedLoader(configuration: configuration)
 
         // Last known pet list, so the menu is filled before (or without) a network round trip.
         if let data = try? Data(contentsOf: indexURL), let index = try? JSONDecoder().decode(Index.self, from: data) {
@@ -109,13 +112,13 @@ final class PetCatalog {
             group.enter()
             var request = URLRequest(url: Self.baseURL.appendingPathComponent(e.folder).appendingPathComponent("animations.xml"))
             request.setValue("bytes=0-4095", forHTTPHeaderField: "Range")
-            session.dataTask(with: request) { data, _, _ in
-                let title = data.flatMap(Self.extractTitle)
-                DispatchQueue.main.async {
-                    if let t = title { self.titles[e.folder] = CachedTitle(title: t, lastupdate: e.lastupdate) }
-                    group.leave()
+            // A server may ignore the range, so stop reading there as well.
+            loader.load(request, maxBytes: PetLimits.maxTitleBytes, truncate: true) { result in
+                if let t = (try? result.get()).flatMap(Self.extractTitle) {
+                    self.titles[e.folder] = CachedTitle(title: t, lastupdate: e.lastupdate)
                 }
-            }.resume()
+                group.leave()
+            }
         }
         group.notify(queue: .main) { [weak self] in
             self?.saveTitles()
@@ -130,7 +133,8 @@ final class PetCatalog {
     /// The pet's icon.png (48x48), if downloaded.
     func icon(_ folder: String) -> NSImage? {
         if let img = iconCache[folder] { return img }
-        guard Self.isValidFolder(folder), let img = NSImage(contentsOf: iconURL(folder)) else { return nil }
+        guard Self.isValidFolder(folder), let data = try? Data(contentsOf: iconURL(folder)),
+              MediaCheck.isPNGIcon(data), let img = NSImage(data: data) else { return nil }
         iconCache[folder] = img
         return img
     }
@@ -138,8 +142,8 @@ final class PetCatalog {
     /// Downloads the icon.png files that are missing or outdated (a few KB each, like the upstream
     /// pet chooser). Completion runs on main.
     func fetchMissingIcons(completion: @escaping () -> Void) {
-        fetchMissing(file: "icon.png", maxBytes: 256 * 1024, completion: completion) { [weak self] folder, data in
-            guard let img = NSImage(data: data) else { return false }
+        fetchMissing(file: "icon.png", maxBytes: PetLimits.maxCatalogIconBytes, completion: completion) { [weak self] folder, data in
+            guard MediaCheck.isPNGIcon(data), let img = NSImage(data: data) else { return false }
             self?.iconCache[folder] = img
             return true
         }
@@ -154,7 +158,7 @@ final class PetCatalog {
     }
 
     func fetchMissingReadmes(completion: @escaping () -> Void) {
-        fetchMissing(file: "README.md", maxBytes: 64 * 1024, completion: completion) { [weak self] folder, data in
+        fetchMissing(file: "README.md", maxBytes: PetLimits.maxReadmeBytes, completion: completion) { [weak self] folder, data in
             guard String(data: data, encoding: .utf8) != nil else { return false }
             self?.descriptionCache.removeValue(forKey: folder)
             return true
@@ -209,10 +213,10 @@ final class PetCatalog {
         let group = DispatchGroup()
         for e in missing {
             group.enter()
-            get(Self.baseURL.appendingPathComponent(e.folder).appendingPathComponent(file)) { [weak self] result in
+            get(Self.baseURL.appendingPathComponent(e.folder).appendingPathComponent(file), maxBytes: maxBytes) { [weak self] result in
                 defer { group.leave() }
                 guard let self = self, case .success(let data) = result,
-                      data.count <= maxBytes, accept(e.folder, data) else { return }
+                      accept(e.folder, data) else { return }
                 let dir = self.folderURL(e.folder)
                 try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
                 try? data.write(to: dir.appendingPathComponent(file), options: .atomic)
@@ -230,7 +234,7 @@ final class PetCatalog {
     }
 
     private static func valid(_ list: [Entry]) -> [Entry] {
-        return list.filter { isValidFolder($0.folder) }.sorted { $0.folder < $1.folder }
+        return Array(list.filter { isValidFolder($0.folder) }.prefix(PetLimits.maxCatalogPets)).sorted { $0.folder < $1.folder }
     }
 
     func entry(_ folder: String) -> Entry? { entries.first { $0.folder == folder } }
@@ -256,22 +260,12 @@ final class PetCatalog {
 
     // MARK: - Downloads (completions run on the main queue)
 
-    private func get(_ url: URL, completion: @escaping (Result<Data, Error>) -> Void) {
-        session.dataTask(with: url) { data, response, error in
-            let result: Result<Data, Error>
-            if let error = error {
-                result = .failure(error)
-            } else if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-                result = .failure(CatalogError.http(http.statusCode, url))
-            } else {
-                result = .success(data ?? Data())
-            }
-            DispatchQueue.main.async { completion(result) }
-        }.resume()
+    private func get(_ url: URL, maxBytes: Int, completion: @escaping (Result<Data, Error>) -> Void) {
+        loader.load(URLRequest(url: url), maxBytes: maxBytes, completion: completion)
     }
 
     func refreshIndex(completion: @escaping (Result<[Entry], Error>) -> Void) {
-        get(Self.baseURL.appendingPathComponent("pets.json")) { [weak self] result in
+        get(Self.baseURL.appendingPathComponent("pets.json"), maxBytes: PetLimits.maxIndexBytes) { [weak self] result in
             guard let self = self else { return }
             do {
                 let data = try result.get()
@@ -294,11 +288,11 @@ final class PetCatalog {
         guard entry(folder) != nil else { completion(.failure(CatalogError.unknownPet(folder))); return }
 
         let remote = Self.baseURL.appendingPathComponent(folder).appendingPathComponent("animations.xml")
-        get(remote) { [weak self] result in
+        get(remote, maxBytes: PetLimits.maxPetBytes) { [weak self] result in
             guard let self = self else { return }
             do {
                 let data = try result.get()
-                let def = try PetXML.load(data: data)     // only cache files that actually load
+                let def = try PetXML.load(data: data, requireNamespace: true)     // only cache files that actually load
                 _ = try SpriteSheet(pet: def)
                 let dir = self.folderURL(folder)
                 try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

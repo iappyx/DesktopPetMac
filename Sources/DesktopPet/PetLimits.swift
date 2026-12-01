@@ -14,6 +14,32 @@ enum PetLimits {
     /// README text considered for a pet's one-line description.
     static let maxDescriptionScalars = 2048
 
+    // Downloads and files. The largest upstream pet is about 4 MB.
+    static let maxPetBytes = 16 * 1024 * 1024
+    static let maxIndexBytes = 1024 * 1024
+    static let maxCatalogIconBytes = 256 * 1024
+    static let maxReadmeBytes = 64 * 1024
+    static let maxTitleBytes = 4096
+    static let maxCatalogPets = 1000
+
+    // XML structure
+    static let xmlNamespace = "https://esheep.petrucci.ch/"
+    static let maxXMLElements = 100_000
+    static let maxTextBytes = 16_384
+    static let maxAnimations = 4096
+    static let maxListEntries = 1024        // spawns, childs and sounds, each
+
+    // Media
+    static let maxSpriteSide = 65_536
+    static let maxSpritePixels = 64_000_000
+    static let maxIconBytes = 1024 * 1024
+    static let maxIconSide = 1024
+    static let maxSoundBytes = 4 * 1024 * 1024
+
+    // Runtime
+    static let maxChildWindows = 64
+    static let maxSoundsPlaying = 16
+
     static func value(_ v: Int) -> Int { max(-maxValue, min(maxValue, v)) }
     static func steps(_ v: Int) -> Int { max(-maxSteps, min(maxSteps, v)) }
     static func coordinate(_ v: CGFloat) -> CGFloat {
