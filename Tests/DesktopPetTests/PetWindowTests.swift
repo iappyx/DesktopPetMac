@@ -294,9 +294,29 @@ final class PetWindowTests: FakeDesktopTestCase {
         windows = [window(6, CGRect(x: 380, y: 300, width: 200, height: 200)), window(5, shelf)]    // top edge is covered
         let covered = try make(walker(y: 10), x: 400, y: 355)
         XCTAssertEqual(covered.fallDetect(10), -1)
-        windows = [window(5, CGRect(x: 300, y: 80, width: 300, height: 200))]       // too close to the top of the screen
-        let top = try make(walker(y: 10), x: 400, y: 39)
-        XCTAssertEqual(top.fallDetect(10), -1)
+    }
+
+    /// The working area starts at y 24, so a 40 pt pet fits on windows from y 64 on.
+    func testLandingNearTheTopOfTheScreen() throws {
+        for (top, scale, lands) in [(24.0, 1, false), (63, 1, false), (64, 1, true), (80, 1, true), (103, 2, false), (104, 2, true)] {
+            windows = [window(5, CGRect(x: 300, y: top, width: 300, height: 200))]
+            let w = try make(walker(), x: 400, y: top - Double(40 * scale) - 1, scale: scale)
+            XCTAssertEqual(w.fallDetect(10), lands ? Int(top) : -1, "\(top) at \(scale)x")
+            XCTAssertEqual(w.currentWindow != nil, lands)
+        }
+    }
+
+    /// A real layout where pets used to fall past the window: menu bar 31 pt high, window at y 88, second display.
+    func testLandsOnAWindowJustBelowTheMenuBar() throws {
+        screens = [Self.main, DesktopGeometry.Screen(frame: NSRect(x: -1920, y: -280, width: 1920, height: 1080),
+                                                     visibleFrame: NSRect(x: -1920, y: -280, width: 1920, height: 1049))]
+        windows = [window(5, CGRect(x: -1825, y: 88, width: 1627, height: 900))]
+        let w = try make(walker(y: 10) { $0.endBorder = [self.next(2, .window)] }, x: -1000, y: 0)
+        w.displayIndex = 1
+        for _ in 0..<20 where w.currentWindow == nil { w.nextStep() }
+        XCTAssertEqual(w.currentWindow?.id, 5)
+        XCTAssertEqual(w.positionY, 48)
+        XCTAssertEqual(w.current.id, 2)
     }
 
     func testWindowBorders() throws {

@@ -42,4 +42,4 @@ There is no linter configuration.
 - **Expressions:** XML values may be arithmetic expressions. `PetValue` caches constants and re-evaluates those using random, screen, or parent values. `Expression` mimics C# `DataTable.Compute`: integer arithmetic truncates, and unknown identifiers evaluate to 0.
 - **Window walking** uses `CGWindowListCopyWindowInfo` bounds only, so it needs no Screen Recording or Accessibility permission. The macOS Dock is treated as the Windows taskbar, but the floor depends on x because the Dock does not span the screen.
 
-Many methods are direct ports of C# originals (named in comments), so preserve their behavior for compatibility with existing pet files.
+Many methods are direct ports of C# originals (named in comments), so preserve their behavior for compatibility with existing pet files. One deliberate exception: `fallDetect` lets a pet land on any window where it fits below the menu bar, because the original rule skipped ordinary windows near the top.

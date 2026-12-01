@@ -687,6 +687,8 @@ final class PetWindow: NSWindow {
     // MARK: - Window interaction (ports of FallDetect / FollowWindow)
 
     /// Returns the top edge (global y) of a window the pet would land on while moving down by `dy`, or -1.
+    /// Unlike the original, which wants the pet 20 px below the top before it lands, this asks whether the whole pet
+    /// fits below the menu bar when it stands there. The menu bar made the original rule skip ordinary windows.
     func fallDetect(_ dy: Int) -> Int {
         checkFullScreen()
         let area = screenArea
@@ -695,7 +697,7 @@ final class PetWindow: NSWindow {
             let rct = w.frame
             if bottom < Double(rct.minY) && bottom + Double(dy) >= Double(rct.minY) &&
                 positionX >= Double(rct.minX) - petWidth / 2 && positionX + petWidth <= Double(rct.maxX) + petWidth / 2 &&
-                positionY > 20 + Double(area.minY) {
+                Double(rct.minY) - petHeight >= Double(area.minY) {
                 if !DesktopGeometry.isTopEdgeCovered(of: w, atX: positionX, width: petWidth) {
                     currentWindow = w
                     currentWindowFrame = rct
