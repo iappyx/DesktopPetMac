@@ -22,7 +22,7 @@ once, then go to **System Settings → Privacy & Security** and click **Open Any
 normally.
 
 Releases are built by GitHub Actions (`.github/workflows/release.yml`) whenever a version tag such as
-`v1.5.0` is pushed; the tag sets the app version. `test.yml` runs the tests on every push and pull request.
+`v1.5.0` is pushed; the tag sets the app version.
 
 ## Build & run
 

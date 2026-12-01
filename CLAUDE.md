@@ -14,7 +14,7 @@ VERSION=1.6.0 ./build-app.sh                       # override the bundle version
 SIGN_IDENTITY="Developer ID Application: ..." ./build-app.sh   # sign with a keychain certificate (never commit it)
 ```
 
-`.github/workflows/test.yml` runs both test suites on every push and pull request:
+There are two test suites. Nothing runs them automatically, so run both before committing:
 
 - **`swift test`** covers the app. `SecurityTests` and `ValidationTests` cover hostile input and that pet windows are limited, freed, and stay closed; the others cover behavior. Keep new code covered (`swift test --enable-code-coverage`).
 - **`python3 -m unittest discover -s Tests/scripts`** covers `build-app.sh`, `make-icon.py` and the workflows. It needs Pillow (`Resources/requirements.txt`).
