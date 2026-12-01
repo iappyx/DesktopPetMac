@@ -271,7 +271,18 @@ final class ValidationTests: XCTestCase {
     func testChildWindowsAreLimitedAndReleased() throws {
         _ = NSApplication.shared
         XCTAssertEqual(PetWindow.liveChildren, 0)
-        let children = String(repeating: "<child animationid=\"1\"><next>1</next></child>", count: 10)
+        // Without the limit, play() would not return until every child exists, and tens of thousands of windows
+        // can crash WindowServer. So the tree is small (3 children, 5 levels: 363 windows) and creating one
+        // window too many ends the process. This counts by itself because liveChildren may be what is broken.
+        var created = 0
+        PetWindow.willCreateChild = {
+            created += 1
+            guard created > PetLimits.maxChildWindows else { return }
+            fputs("error: \(#file):\(#line): more than \(PetLimits.maxChildWindows) child windows\n", stderr)
+            exit(1)
+        }
+        defer { PetWindow.willCreateChild = nil }
+        let children = String(repeating: "<child animationid=\"1\"><next>1</next></child>", count: 3)
         let pet = try PetXML.load(data: xml(extra: "<childs>\(children)</childs>"))
         let window = PetWindow(pet: pet, sprites: try SpriteSheet(pet: pet), scale: 1, manager: nil)
         window.play(forceSpawn: 0)

@@ -45,6 +45,10 @@ final class PetWindow: NSWindow {
     /// Child windows alive across all pets, so a pet cannot flood the desktop with them.
     private(set) static var liveChildren = 0
     var childPets: [PetWindow] { children }
+    #if DEBUG
+    /// Tests use this to stop a runaway spawn before each new child window exists.
+    static var willCreateChild: (() -> Void)?
+    #endif
 
     private var timer: Timer?
 
@@ -63,6 +67,9 @@ final class PetWindow: NSWindow {
 
     init(pet: PetDefinition, sprites: SpriteSheet, scale: Int, manager: PetManager?,
          parent: PetWindow? = nil) {
+        #if DEBUG
+        if parent != nil { Self.willCreateChild?() }
+        #endif
         self.pet = pet
         self.sprites = sprites
         self.scale = max(1, scale)
