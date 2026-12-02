@@ -593,6 +593,9 @@ final class PetWindow: NSWindow {
             }
         } else if y < 0 {
             if positionY + y < Double(area.minY) {
+                // Not in the original: a pet that hits the top is no longer on its window. Without this, a pet that
+                // jumped from a window just below the menu bar kept walking at the top of the screen, in the air.
+                currentWindow = nil
                 let next = pet.nextBorderAnimation(current.id, where: .horizontal)
                 if next >= 0 {
                     positionY = Double(area.minY)

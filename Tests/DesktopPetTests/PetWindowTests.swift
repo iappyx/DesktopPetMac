@@ -319,6 +319,30 @@ final class PetWindowTests: FakeDesktopTestCase {
         XCTAssertEqual(w.current.id, 2)
     }
 
+    /// A pet on a window just below the menu bar that jumps into the top of the screen lets go of the window and falls
+    /// back onto it, instead of walking on with its feet in the air.
+    func testJumpingIntoTheTopLeavesTheWindow() throws {
+        let top = CGRect(x: 300, y: 70, width: 300, height: 200)
+        windows = [window(5, top)]
+        var jump = animation(1, y: -15)
+        jump.endBorder = [next(2, .horizontal)]
+        var stand = animation(2, name: "stand")
+        stand.hasGravity = true
+        stand.endGravity = [next(3)]
+        var fall = animation(3, name: "fall", y: 10)
+        fall.endBorder = [next(2, .window)]
+        let w = try make(pet(jump, stand, fall), x: 400, y: 30)
+        try standing(w)
+        w.nextStep()
+        XCTAssertEqual(w.positionY, 24)
+        XCTAssertEqual(w.current.id, 3)     // the border animation has gravity, so it falls at once
+        XCTAssertNil(w.currentWindow)
+        for _ in 0..<5 where w.currentWindow == nil { w.nextStep() }
+        XCTAssertEqual(w.currentWindow?.id, 5)
+        XCTAssertEqual(w.positionY, 30)
+        XCTAssertEqual(w.current.id, 2)
+    }
+
     func testWindowBorders() throws {
         windows = [window(5, shelf)]
         for (x, start, end) in [(-10, 305.0, 300.0), (10, 555, 560)] {
