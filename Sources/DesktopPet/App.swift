@@ -6,8 +6,9 @@ final class PetManager: NSObject {
     private(set) var definition: PetDefinition?
     private(set) var sheet: SpriteSheet?
     private(set) var pets: [PetWindow] = []
-    private var statusItem: NSStatusItem?
-    private let defaults = UserDefaults.standard
+    private(set) var statusItem: NSStatusItem?
+    private let defaults: UserDefaults
+    private(set) lazy var localAccess = LocalPetAccess(defaults: defaults)
 
     var scale: Int {
         get { let v = defaults.integer(forKey: "scale"); return v == 0 ? 1 : max(1, min(4, v)) }
@@ -23,12 +24,29 @@ final class PetManager: NSObject {
     }
     var currentPetFolder: String {
         get { defaults.string(forKey: "petFolder") ?? "esheep64" }
-        set { defaults.set(newValue, forKey: "petFolder") }
+        set {
+            defaults.set(newValue, forKey: "petFolder")
+            if !newValue.hasPrefix("/") { localAccess.forget() }
+        }
     }
 
     // MARK: - Pet catalog (downloaded from the upstream repository)
 
-    let catalog = PetCatalog()
+    let catalog: PetCatalog
+
+    // What needs a person or another app. Tests replace these; the app uses the defaults.
+    var runAlert: (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }
+    var runPanel: (NSOpenPanel) -> URL? = { $0.runModal() == .OK ? $0.url : nil }
+    var openURL: (URL) -> Void = { NSWorkspace.shared.open($0) }
+    var terminate: () -> Void = { NSApp.terminate(nil) }
+    var licenseURL = Bundle.main.url(forResource: "LICENSE", withExtension: nil)
+
+    init(defaults: UserDefaults = .standard, catalog: PetCatalog = PetCatalog()) {
+        self.defaults = defaults
+        self.catalog = catalog
+        super.init()
+    }
+
     /// Shown as the menu header while something is downloading.
     private var status: String?
     private var indexFailed = false
@@ -74,7 +92,7 @@ final class PetManager: NSObject {
     // MARK: - Loading
 
     func loadPet(at url: URL) throws {
-        let data = try Data(contentsOf: url)
+        let data = try PetXML.read(url)
         let def = try PetXML.load(data: data)
         let sh = try SpriteSheet(pet: def)
         removeAllPets()
@@ -87,7 +105,7 @@ final class PetManager: NSObject {
         let alert = NSAlert()
         alert.messageText = "Could not load pet"
         alert.informativeText = error.localizedDescription
-        alert.runModal()
+        _ = runAlert(alert)
     }
 
     // MARK: - Pets
@@ -225,7 +243,7 @@ final class PetManager: NSObject {
     @objc private func menuAddPet() { addPet() }
     @objc private func menuSync() { syncAllPets() }
     @objc private func menuRemoveAll() { killAllPets() }
-    @objc private func menuQuit() { NSApp.terminate(nil) }
+    @objc private func menuQuit() { terminate() }
 
     @objc private func menuSelectPet(_ sender: NSMenuItem) {
         guard let folder = sender.representedObject as? String else { return }
@@ -241,10 +259,11 @@ final class PetManager: NSObject {
         panel.allowedContentTypes = [UTType.xml]
         panel.message = "Choose a desktopPet animations.xml"
         NSApp.activate(ignoringOtherApps: true)
-        if panel.runModal() == .OK, let url = panel.url {
+        if let url = runPanel(panel) {
             do {
                 try loadPet(at: url)
                 currentPetFolder = url.path
+                localAccess.remember(url)
                 addPet()
             } catch {
                 presentError(error)
@@ -290,7 +309,7 @@ final class PetManager: NSObject {
         alert.addButton(withTitle: "License…")
         if let icon = sheet?.icon { alert.icon = icon }
         NSApp.activate(ignoringOtherApps: true)
-        if alert.runModal() == .alertSecondButtonReturn { showLicense() }
+        if runAlert(alert) == .alertSecondButtonReturn { showLicense() }
     }
 
     /// Places `top` above `bottom` with a gap, as one accessory view.
@@ -320,6 +339,13 @@ final class PetManager: NSObject {
         view.textStorage?.setAttributedString(Self.renderMarkdown(markdown, baseURL: base))
         scroll.documentView = view
         return scroll
+    }
+
+    /// READMEs are downloaded, so only web links are clickable: file:, smb:, shortcuts: and other app schemes
+    /// could open local apps or contact other servers.
+    static func isWebLink(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased() else { return false }
+        return (scheme == "https" || scheme == "http") && url.host?.isEmpty == false
     }
 
     /// Small Markdown renderer for pet READMEs: headings, bullet lists, bold/italic/code and links
@@ -369,11 +395,16 @@ final class PetManager: NSObject {
             }
             // Make relative links absolute, and link bare URLs.
             parsed.enumerateAttribute(.link, in: range) { value, r, _ in
-                if let url = value as? URL { parsed.addAttribute(.link, value: url.absoluteURL, range: r) }
+                guard value != nil else { return }
+                if let url = (value as? URL)?.absoluteURL, isWebLink(url) {
+                    parsed.addAttribute(.link, value: url, range: r)
+                } else {
+                    parsed.removeAttribute(.link, range: r)
+                }
             }
             if let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) {
                 for match in detector.matches(in: parsed.string, range: range) {
-                    if let url = match.url, parsed.attribute(.link, at: match.range.location, effectiveRange: nil) == nil {
+                    if let url = match.url, isWebLink(url), parsed.attribute(.link, at: match.range.location, effectiveRange: nil) == nil {
                         parsed.addAttribute(.link, value: url, range: match.range)
                     }
                 }
@@ -401,10 +432,10 @@ final class PetManager: NSObject {
 
     /// Shows the MIT license bundled in the app (build-app.sh copies LICENSE into Contents/Resources).
     private func showLicense() {
-        let licenseURL = URL(string: "https://github.com/iappyx/DesktopPetMac/blob/main/LICENSE")!
-        guard let url = Bundle.main.url(forResource: "LICENSE", withExtension: nil),
+        let webURL = URL(string: "https://github.com/iappyx/DesktopPetMac/blob/main/LICENSE")!
+        guard let url = licenseURL,
               let text = try? String(contentsOf: url, encoding: .utf8) else {
-            NSWorkspace.shared.open(licenseURL)          // e.g. `swift run`, where there is no app bundle
+            openURL(webURL)          // e.g. `swift run`, where there is no app bundle
             return
         }
         let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 520, height: 300))
@@ -424,7 +455,7 @@ final class PetManager: NSObject {
         alert.informativeText = "Desktop Pet for macOS is licensed under the MIT License."
         alert.accessoryView = scroll
         NSApp.activate(ignoringOtherApps: true)
-        alert.runModal()
+        _ = runAlert(alert)
     }
 
     /// Fits a pet icon into an 18x18 menu image without distorting it (some icons are not square).
@@ -482,7 +513,14 @@ final class PetManager: NSObject {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    let manager = PetManager()
+    let manager: PetManager
+    private let arguments: [String]
+
+    init(manager: PetManager = PetManager(), arguments: [String] = CommandLine.arguments) {
+        self.manager = manager
+        self.arguments = arguments
+        super.init()
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -490,7 +528,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         manager.installStatusItem()
 
         // Optional: path to an animations.xml as the first argument; otherwise the last used pet.
-        let args = CommandLine.arguments.dropFirst()
+        let args = arguments.dropFirst()
         var localPath: String?
         if let path = args.first(where: { $0.hasSuffix(".xml") }) {
             localPath = path
@@ -499,7 +537,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if let path = localPath {
             do {
-                try manager.loadPet(at: URL(fileURLWithPath: path))
+                if path == manager.currentPetFolder {
+                    try manager.localAccess.withFile(path) { try manager.loadPet(at: $0) }
+                } else {
+                    try manager.loadPet(at: URL(fileURLWithPath: path))
+                }
             } catch {
                 // An explicit argument deserves an error; a remembered file that has since moved does not.
                 if path != manager.currentPetFolder { manager.presentError(error) }
@@ -535,7 +577,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     + "Check your internet connection and use the menu bar icon → Pet → Refresh pet list, "
                     + "or open a local animations.xml."
                 NSApp.activate(ignoringOtherApps: true)
-                alert.runModal()
+                _ = manager.runAlert(alert)
             }
         }
     }
