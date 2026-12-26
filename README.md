@@ -55,6 +55,7 @@ Drag a pet with the mouse and fling it to toss it.
 | Layered transparent WinForms window | Borderless clear `NSWindow` at `.floating` level, `CALayer` sprite with nearest-neighbour scaling |
 | Tray icon + context menu | `NSStatusItem` menu |
 | Pet download from `pets.json` | `PetCatalog.swift` |
+| v2.x: border types `windowSide` / `petSide` / `vertical+`, window-side collisions, pet-to-pet interaction (`<interact>` triggers), skins, Stick and Smooth options | `PetModel.swift`, `PetWindow.swift` |
 | NAudio MP3 sounds | `AVAudioPlayer` |
 | Settings (scale, multiscreen, sound, last pet) | `UserDefaults` |
 

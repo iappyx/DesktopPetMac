@@ -21,6 +21,22 @@ final class PetManager: NSObject {
         get { defaults.object(forKey: "sound") as? Bool ?? true }
         set { defaults.set(newValue, forKey: "sound"); SoundPlayer.shared.enabled = newValue }
     }
+    /// Sound volume 0–100 (upstream v2.1 stores it the same way; default 30).
+    var volume: Int {
+        get { defaults.object(forKey: "volume") as? Int ?? 30 }
+        set { defaults.set(newValue, forKey: "volume"); SoundPlayer.shared.volume = Float(newValue) / 100 }
+    }
+    /// Upstream "Stick" option (v2.2): pets ride along with a window that moves. Off: they fall off.
+    var stickToWindows: Bool {
+        get { defaults.object(forKey: "stickToWindows") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "stickToWindows") }
+    }
+    /// Upstream "Smooth" option (v1.6): glide between animation steps. Upstream defaults to off; this port
+    /// keeps its smooth movement on by default.
+    var smoothMovement: Bool {
+        get { defaults.object(forKey: "smoothMovement") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "smoothMovement") }
+    }
     var currentPetFolder: String {
         get { defaults.string(forKey: "petFolder") ?? "esheep64" }
         set { defaults.set(newValue, forKey: "petFolder") }
@@ -107,8 +123,22 @@ final class PetManager: NSObject {
         list.forEach { $0.closePet() }
     }
 
+    /// Every live pet window, children included.
+    var allPets: [PetWindow] {
+        func collect(_ w: PetWindow) -> [PetWindow] { [w] + w.childPets.flatMap(collect) }
+        return pets.flatMap(collect)
+    }
+
+    /// Upstream caps live pets (children included) so pets that keep spawning children cannot run away (#182).
+    static let maxPets = 50
+
+    /// Kills the pets one by one, 50–200 ms apart, instead of all at once (upstream a199abdc).
     func killAllPets() {
-        pets.forEach { $0.kill() }
+        var delay = 0.0
+        for p in pets {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { p.kill() }
+            delay += Double.random(in: 0.05...0.2)
+        }
     }
 
     func syncAllPets() {
@@ -207,10 +237,34 @@ final class PetManager: NSObject {
         sound.state = soundEnabled ? .on : .off
         menu.addItem(sound)
 
+        let volumeMenu = NSMenu()
+        for v in [10, 30, 50, 75, 100] {
+            let mi = NSMenuItem(title: "\(v)%", action: #selector(menuVolume(_:)), keyEquivalent: "")
+            mi.target = self
+            mi.tag = v
+            mi.state = (v == volume) ? .on : .off
+            volumeMenu.addItem(mi)
+        }
+        let volumeEntry = NSMenuItem(title: "Volume", action: nil, keyEquivalent: "")
+        volumeEntry.submenu = volumeMenu
+        menu.addItem(volumeEntry)
+
         let multi = NSMenuItem(title: "Use all displays", action: #selector(menuToggleMultiscreen), keyEquivalent: "")
         multi.target = self
         multi.state = multiscreen ? .on : .off
         menu.addItem(multi)
+
+        let stick = NSMenuItem(title: "Stick to windows", action: #selector(menuToggleStick), keyEquivalent: "")
+        stick.target = self
+        stick.state = stickToWindows ? .on : .off
+        stick.toolTip = "Pets ride along when you move the window they stand on. Off: they fall off."
+        menu.addItem(stick)
+
+        let smooth = NSMenuItem(title: "Smooth movement", action: #selector(menuToggleSmooth), keyEquivalent: "")
+        smooth.target = self
+        smooth.state = smoothMovement ? .on : .off
+        smooth.toolTip = "Glide between animation steps. Off: move in steps, like the original eSheep."
+        menu.addItem(smooth)
 
         menu.addItem(.separator())
         if let d = definition {
@@ -264,6 +318,21 @@ final class PetManager: NSObject {
 
     @objc private func menuToggleMultiscreen() {
         multiscreen.toggle()
+        rebuildMenu()
+    }
+
+    @objc private func menuVolume(_ sender: NSMenuItem) {
+        volume = sender.tag
+        rebuildMenu()
+    }
+
+    @objc private func menuToggleStick() {
+        stickToWindows.toggle()
+        rebuildMenu()
+    }
+
+    @objc private func menuToggleSmooth() {
+        smoothMovement.toggle()
         rebuildMenu()
     }
 
@@ -487,6 +556,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         SoundPlayer.shared.enabled = manager.soundEnabled
+        SoundPlayer.shared.volume = Float(manager.volume) / 100
         manager.installStatusItem()
 
         // Optional: path to an animations.xml as the first argument; otherwise the last used pet.

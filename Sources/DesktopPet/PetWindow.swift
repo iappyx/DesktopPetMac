@@ -42,6 +42,14 @@ final class PetWindow: NSWindow {
     private var parentFlipped = false
     private var children: [PetWindow] = []
     var childPets: [PetWindow] { children }
+    private weak var parentPet: PetWindow?
+    /// Which variant of a pet with <skins> this window shows (upstream v2.0); children inherit it.
+    private var currentSkin = 0
+    /// A natural transition found while the last move was still gliding (upstream #166).
+    private var pendingTransition = false
+    private var pendingAnimation = -1
+    private var pendingWindowLanding = false
+    private var smooth: Bool { manager?.smoothMovement ?? true }
 
     private var timer: Timer?
 
@@ -77,10 +85,14 @@ final class PetWindow: NSWindow {
 
         if let p = parent {
             displayIndex = p.displayIndex
-            parentX = Int(p.positionX)
-            parentY = Int(p.positionY)
+            // imageX/imageY are relative to the parent's screen, at its visible top (upstream #166).
+            let pb = DesktopGeometry.bounds(ofScreen: p.displayIndex)
+            parentX = Int(p.positionX - Double(pb.minX))
+            parentY = Int(p.positionY + p.offsetY - Double(pb.minY))
             parentFlipped = !p.isMovingLeft
             isMovingLeft = p.isMovingLeft
+            currentSkin = p.currentSkin
+            parentPet = p
         } else {
             displayIndex = 0
         }
@@ -153,6 +165,7 @@ final class PetWindow: NSWindow {
 
     /// Port of FormPet.Play(): choose a spawn point and start.
     func play(forceSpawn: Int = -1) {
+        chooseSkin()
         stopTimer()
         animationStep = 0
         currentWindow = nil
@@ -182,6 +195,21 @@ final class PetWindow: NSWindow {
         alphaValue = 0
         orderFrontRegardless()
         scheduleTimer(ms: intervalMs)
+    }
+
+    /// Port of the skin choice in FormPet.Play(): a random skin, but an unused one while there are fewer pets
+    /// of this kind than skins (two Twin Shots get different colours).
+    private func chooseSkin() {
+        let skins = pet.skins
+        guard skins > 1 else { return }
+        let taken = (manager?.pets ?? []).filter {
+            $0 !== self && !$0.closed && $0.pet === pet && $0.current.id != pet.animationKill
+        }.map { $0.currentSkin }
+        var skin = Int.random(in: 0..<skins)
+        if taken.count < skins {
+            for _ in 0..<skins where taken.contains(skin) { skin = (skin + 1) % skins }
+        }
+        currentSkin = skin
     }
 
     /// Port of FormPet.PlayChild().
@@ -251,6 +279,7 @@ final class PetWindow: NSWindow {
         stopMotionTimer()
         for c in children { c.closePet() }
         children.removeAll()
+        parentPet?.children.removeAll { $0 === self }   // don't keep closed children around (upstream #182)
         orderOut(nil)
         close()
         manager?.petClosed(self)
@@ -284,7 +313,11 @@ final class PetWindow: NSWindow {
     // MARK: - Animation switching
 
     private func setNewAnimation(_ id: Int) {
+        // Explicit changes (drag, sync, kill, interaction, respawn) replace a queued transition.
+        pendingTransition = false
         if pet.animationKill > 0 && current.id == pet.animationKill && !closed { return }
+        // Finish the outgoing move first.
+        if !isDragging && !isTossing && !isLeaving && motion.initialized { applyPosition() }
         if id < 0 {
             play()
             return
@@ -292,11 +325,17 @@ final class PetWindow: NSWindow {
         animationStep = -1
         current = pet.animation(id)
         current.updateValues(context())
+        // The new animation's offset applies before its sound and children appear (upstream #166).
+        if !isDragging && !isTossing && !isLeaving {
+            offsetY = Double(current.start.offsetY)
+            applyPosition()
+        }
         pet.startSound(id)
 
-        // Child pets spawned by this animation (max 5 levels deep).
+        // Child pets spawned by this animation (max 5 levels deep, at most maxPets live pets in total).
         if let infos = pet.children[id], childDepth < 5 {
             for info in infos {
+                if (manager?.allPets.count ?? 0) >= PetManager.maxPets { break }
                 let child = PetWindow(pet: pet, sprites: sprites, scale: scale, manager: manager, parent: self)
                 children.append(child)
                 child.playChild(info)
@@ -312,8 +351,15 @@ final class PetWindow: NSWindow {
         let i = min(max(index, 0), frames.count - 1)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        spriteLayer.contents = sprites.frame(frames[i])
+        spriteLayer.contents = sprites.frame(skinOffset(frames[i]))
         CATransaction.commit()
+    }
+
+    /// Port of SkinOffset: animations are written for the first skin; other skins sit `range` frames further.
+    private func skinOffset(_ frame: Int) -> Int {
+        guard pet.skins > 1 else { return frame }
+        let range = sprites.frames.count / pet.skins
+        return frame < range ? frame + range * currentSkin : frame
     }
 
     private func updateFlip() {
@@ -368,7 +414,7 @@ final class PetWindow: NSWindow {
         if isTossing {
             advanceToss(now)
         } else {
-            if currentWindow != nil && !isLeaving { followWindowIfMoved(now) }
+            if currentWindow != nil && !isLeaving && (manager?.stickToWindows ?? true) { followWindowIfMoved(now) }
             render(now)
         }
         // Keep running while gliding, flying, or standing on a window that might move.
@@ -394,13 +440,18 @@ final class PetWindow: NSWindow {
         tossUpdatedAt = now
         if dt == 0 { return }
         let area = screenArea
+        // Sides of windows and other pets bounce too (upstream v2.0 TossWindowSideCollision).
+        var windowEdge: Double?
+        if let hit = sideCollision(x: Double(tossForce.dx), y: tossVertVel) {
+            windowEdge = tossForce.dx < 0 ? Double(hit.rect.maxX) : Double(hit.rect.minX) - petWidth
+        }
         var nextX = positionX + Double(tossForce.dx) * dt
         let left = Double(area.minX), right = Double(area.maxX) - petWidth
-        if nextX < left || nextX > right {
+        if nextX < left || nextX > right || windowEdge != nil {
             // Bounce, and use up the remaining travel instead of pausing a frame.
-            let edge = nextX < left ? left : right
-            nextX = edge - (nextX - edge) * 0.3
-            tossForce.dx *= -0.3
+            let edge = nextX < left ? left : nextX > right ? right : windowEdge!
+            nextX = edge - (nextX - edge) * 0.5
+            tossForce.dx *= -0.5
         }
         positionX = max(left, min(right, nextX))
         let dy = tossVertVel * dt + 0.75 * dt * dt
@@ -423,7 +474,6 @@ final class PetWindow: NSWindow {
             }
             isTossing = false
             setNewAnimation(tossVertVel < 40 ? pet.animationFallSoft : pet.animationFallHard)
-            showFrame(index: 0)
         }
     }
 
@@ -436,19 +486,28 @@ final class PetWindow: NSWindow {
         }
     }
 
-    // MARK: - The step function (port of NextStep)
+    // MARK: - The step function (port of NextStep, upstream v2.2)
 
     private func nextStep() {
+        // A transition queued while the last move was still gliding: start it now that the move is done.
+        if pendingTransition {
+            completeNaturalTransition(pendingAnimation, landedOnWindow: pendingWindowLanding)
+            return
+        }
         let seq = current.sequence
         let frameCount = seq.frames.count
         guard frameCount > 0 else { return }
 
-        // Which frame to show.
-        if animationStep < frameCount {
-            showFrame(index: animationStep)
+        // Which frame to show. A finished sequence that is still gliding holds its last frame (upstream #166).
+        var spriteStep = animationStep
+        if !isDragging && !isTossing && current.id != pet.animationKill {
+            spriteStep = min(spriteStep, max(0, seq.totalSteps - 1))
+        }
+        if spriteStep < frameCount {
+            showFrame(index: spriteStep)
         } else {
             let span = max(1, frameCount - seq.repeatFrom)
-            let index = ((animationStep - frameCount + seq.repeatFrom) % span) + seq.repeatFrom
+            let index = ((spriteStep - frameCount + seq.repeatFrom) % span) + seq.repeatFrom
             showFrame(index: index)
         }
 
@@ -466,82 +525,78 @@ final class PetWindow: NSWindow {
             offsetY = 0
             return
         }
-
-        let area = screenArea
-
         // Toss physics run on the motion timer (advanceToss), not on animation frames.
         if isTossing { return }
 
+        let area = screenArea
         var x = Double(current.start.x.value)
         var y = Double(current.start.y.value)
         if total > 1 {
             x += Double(current.end.x.value - current.start.x.value) * Double(animationStep) / (Double(total) - 1.0)
             y += Double(current.end.y.value - current.start.y.value) * Double(animationStep) / (Double(total) - 1.0)
         }
-
-        var newAnimation = false
-        var leavingScreen = false
-
         if !isMovingLeft { x = -x }
 
-        // ---- Horizontal borders ----
-        if x < 0 {
-            if currentWindow == nil {
-                checkFullScreen()
-                if positionX + x < Double(area.minX) {
-                    let next = pet.nextBorderAnimation(current.id, where: .vertical)
-                    if next >= 0 {
-                        positionX = Double(area.minX)
-                        x = 0
-                        setNewAnimation(next)
-                        newAnimation = true
-                    } else {
-                        leavingScreen = true
-                    }
+        // The transition found this step; it is started at the end (or queued, see below).
+        var nextAnimation = -1
+        var newAnimation = false
+        var landedOnWindow = false
+        var leavingScreen = false
+
+        let floor = floorY(dx: x)
+        let hittingLeft = positionX + x <= Double(area.minX)
+        let hittingRight = positionX + x >= Double(area.maxX) - petWidth
+        let hittingTaskbar = positionY + y >= floor
+        let hittingTop = positionY + y < Double(area.minY)
+        func border(_ place: PetOnly) -> Int { pet.nextBorderAnimation(current.id, where: place) }
+
+        // ---- Horizontal: screen edges, sides of windows and other pets, edges of the window walked on ----
+        if x != 0 {
+            let movingLeft = x < 0
+            checkFullScreen()
+            if movingLeft ? hittingLeft : hittingRight {
+                let next = border(.vertical)
+                if next >= 0 {
+                    positionX = movingLeft ? Double(area.minX) : Double(area.maxX) - petWidth
+                    x = 0
+                    nextAnimation = next
+                    newAnimation = true
+                } else {
+                    leavingScreen = true
                 }
-            } else if let rct = DesktopGeometry.frame(ofWindow: currentWindow!.id) {
-                if positionX + x < Double(rct.minX) {
-                    let next = pet.nextBorderAnimation(current.id, where: .window)
-                    if next >= 0 {
-                        positionX = Double(rct.minX)
-                        x = 0
-                        setNewAnimation(next)
-                        newAnimation = true
-                    } else {
-                        currentWindow = nil
-                    }
+            } else if let hit = sideCollision(x: x, y: y) {
+                let next: Int
+                if let other = hit.pet {
+                    let only: PetOnly = hittingTaskbar ? .taskbar : hittingTop ? .horizontal : currentWindow != nil ? .window : .anywhere
+                    next = petInteraction(with: other, only: only)
+                } else {
+                    next = border(.windowSide)
                 }
-            } else {
-                currentWindow = nil
+                // Without a matching animation the pet ignores the obstacle and walks on.
+                if next >= 0 && next != current.id {
+                    positionX = movingLeft ? Double(hit.rect.maxX) : Double(hit.rect.minX) - petWidth
+                    x = 0
+                    nextAnimation = next
+                    newAnimation = true
+                }
             }
-        } else if x > 0 {
-            if currentWindow == nil {
-                checkFullScreen()
-                if positionX + x + petWidth > Double(area.maxX) {
-                    let next = pet.nextBorderAnimation(current.id, where: .vertical)
-                    if next >= 0 {
-                        positionX = Double(area.maxX) - petWidth
-                        x = 0
-                        setNewAnimation(next)
-                        newAnimation = true
-                    } else {
-                        leavingScreen = true
+            if let w = currentWindow {
+                if let rct = DesktopGeometry.frame(ofWindow: w.id) {
+                    let pastEdge = movingLeft ? positionX + x < Double(rct.minX) : positionX + x + petWidth > Double(rct.maxX)
+                    if pastEdge {
+                        let next = border(.window)
+                        if next >= 0 {
+                            positionX = movingLeft ? Double(rct.minX) : Double(rct.maxX) - petWidth
+                            x = 0
+                            nextAnimation = next
+                            newAnimation = true
+                        } else {
+                            currentWindow = nil
+                        }
                     }
+                } else {
+                    currentWindow = nil
                 }
-            } else if let rct = DesktopGeometry.frame(ofWindow: currentWindow!.id) {
-                if positionX + x + petWidth > Double(rct.maxX) {
-                    let next = pet.nextBorderAnimation(current.id, where: .window)
-                    if next >= 0 {
-                        positionX = Double(rct.maxX) - petWidth
-                        x = 0
-                        setNewAnimation(next)
-                        newAnimation = true
-                    } else {
-                        currentWindow = nil
-                    }
-                }
-            } else {
-                currentWindow = nil
             }
         }
 
@@ -549,37 +604,36 @@ final class PetWindow: NSWindow {
         if newAnimation || leavingScreen {
             // nothing more to check
         } else if y > 0 {
-            let floor = floorY(dx: x)
-            if positionY + y > floor {
-                let next = pet.nextBorderAnimation(current.id, where: .taskbar)
+            if hittingTaskbar {
+                let next = border(.taskbar)
                 if next >= 0 {
                     positionY = floor
                     offsetY = 0
                     y = 0
-                    setNewAnimation(next)
+                    nextAnimation = next
                     newAnimation = true
                 }
             } else {
                 let windowTop = fallDetect(Int(y))
                 if windowTop > 0 {
-                    let next = pet.nextBorderAnimation(current.id, where: .window)
+                    let next = border(.window)
                     if next >= 0 {
                         positionY = Double(windowTop) - petHeight
                         offsetY = 0
                         y = 0
-                        setNewAnimation(next)
+                        nextAnimation = next
                         newAnimation = true
-                        if current.start.y.value != 0 { currentWindow = nil }
+                        landedOnWindow = true
                     }
                 }
             }
         } else if y < 0 {
-            if positionY + y < Double(area.minY) {
-                let next = pet.nextBorderAnimation(current.id, where: .horizontal)
+            if hittingTop {
+                let next = border(.horizontal)
                 if next >= 0 {
                     positionY = Double(area.minY)
                     y = 0
-                    setNewAnimation(next)
+                    nextAnimation = next
                     newAnimation = true
                 } else {
                     leavingScreen = true
@@ -588,7 +642,7 @@ final class PetWindow: NSWindow {
         }
 
         // ---- End of sequence ----
-        if animationStep >= seq.totalSteps {
+        if !newAnimation && animationStep >= seq.totalSteps {
             var nextAni: Int
             if seq.action == "flip" { flipImages() }
 
@@ -614,7 +668,7 @@ final class PetWindow: NSWindow {
                     return
                 }
             } else if nextAni >= 0 {
-                setNewAnimation(nextAni)
+                nextAnimation = nextAni
                 newAnimation = true
             } else if isChild {
                 closePet()
@@ -625,45 +679,168 @@ final class PetWindow: NSWindow {
             }
         }
         // ---- Gravity ----
-        else if current.hasGravity {
+        else if !newAnimation && current.hasGravity {
             if currentWindow == nil {
-                let floor = floorY(dx: x)
-                if positionY + y < floor {
+                if !hittingTaskbar {
                     if positionY + y + 3 >= floor {
                         y = floor - positionY
                     } else {
-                        setNewAnimation(pet.nextGravityAnimation(current.id, where: .anywhere))
+                        nextAnimation = pet.nextGravityAnimation(current.id, where: .anywhere)
                         newAnimation = true
                     }
                 }
             } else if animationStep > 0 {
                 if let rct = DesktopGeometry.frame(ofWindow: currentWindow!.id) {
                     if rct != currentWindowFrame {
-                        // The window we stand on moved or resized: follow it (usually the motion timer already did).
-                        followWindow(newFrame: rct)
+                        // The window moved or resized: ride along (usually the motion timer already did),
+                        // or fall off when "Stick to windows" is off.
+                        if manager?.stickToWindows ?? true {
+                            followWindow(newFrame: rct)
+                        } else {
+                            currentWindow = nil
+                            nextAnimation = pet.nextGravityAnimation(current.id, where: .window)
+                            newAnimation = true
+                        }
                     } else if DesktopGeometry.isTopEdgeCovered(of: currentWindow!, atX: positionX, width: petWidth) {
                         currentWindow = nil
-                        setNewAnimation(pet.nextGravityAnimation(current.id, where: .window))
+                        nextAnimation = pet.nextGravityAnimation(current.id, where: .window)
                         newAnimation = true
                     }
                 } else {
                     // Window disappeared.
                     currentWindow = nil
-                    setNewAnimation(pet.nextGravityAnimation(current.id, where: .window))
+                    nextAnimation = pet.nextGravityAnimation(current.id, where: .window)
                     newAnimation = true
                 }
             }
         }
 
-        if newAnimation {
-            intervalMs = 1
-            showFrame(index: 0)
-        }
-
         positionX += x
         positionY += y
         isLeaving = leavingScreen
-        queueMotion(movementDuration)
+        if smooth {
+            queueMotion(movementDuration)
+        } else {
+            applyPosition()
+        }
+
+        if newAnimation {
+            if smooth && !isLeaving && motion.isMoving(Self.now()) {
+                // Let the last move finish before the next animation starts (upstream #166).
+                pendingAnimation = nextAnimation
+                pendingWindowLanding = landedOnWindow
+                pendingTransition = true
+                intervalMs = movementDuration
+            } else {
+                completeNaturalTransition(nextAnimation, landedOnWindow: landedOnWindow)
+            }
+        }
+    }
+
+    /// Starts a sequence/border/gravity successor and shows its first frame right away.
+    private func completeNaturalTransition(_ id: Int, landedOnWindow: Bool) {
+        setNewAnimation(id)
+        if id < 0 || closed { return }
+        if landedOnWindow && current.start.y.value != 0 { currentWindow = nil }
+        intervalMs = 1
+        showFrame(index: 0)
+    }
+
+    // MARK: - Collisions with window sides and other pets (upstream v2.0)
+
+    /// The pet's own rectangle as the engine sees it, in global top-left coordinates.
+    private var logicalFrame: CGRect {
+        CGRect(x: positionX, y: positionY + offsetY, width: petWidth, height: petHeight)
+    }
+
+    /// Port of GetWindowSideHitCondition: does moving by (x, y) run into the side of `r` this step?
+    private func hitsSide(of r: CGRect, x: Double, y: Double) -> Bool {
+        guard x != 0, positionY + y < Double(r.maxY), positionY + y + petHeight > Double(r.minY) else { return false }
+        let area = screenArea
+        if x < 0 {
+            // Crossed the right side this step, and there is room to walk past it.
+            return positionX + x <= Double(r.maxX) && positionX >= Double(r.maxX)
+                && Double(r.maxX) < Double(area.maxX) - petWidth
+        } else {
+            return positionX + x + petWidth >= Double(r.minX) && positionX + petWidth <= Double(r.minX)
+                && Double(r.minX) > Double(area.minX) + petWidth
+        }
+    }
+
+    /// The first pet or visible window whose side the pet runs into, if any. Pets float above normal
+    /// windows, so they are checked first (upstream walks windows in z-order).
+    private func sideCollision(x: Double, y: Double) -> (rect: CGRect, pet: PetWindow?)? {
+        guard x != 0 else { return nil }
+        for other in manager?.allPets ?? [] where other !== self && !other.closed && !other.isDragging && !other.isTossing {
+            let r = other.logicalFrame
+            if hitsSide(of: r, x: x, y: y) { return (r, other) }
+        }
+        for w in DesktopGeometry.otherWindows() where w.id != currentWindow?.id {
+            if hitsSide(of: w.frame, x: x, y: y) && !DesktopGeometry.isTopEdgeCovered(of: w, atX: positionX, width: petWidth) {
+                return (w.frame, nil)
+            }
+        }
+        return nil
+    }
+
+    /// Port of SetPetInteractAnimations: decides what both pets do when this pet runs into `other`.
+    /// Returns this pet's next animation (or -1); starts the other pet's animation itself.
+    private func petInteraction(with other: PetWindow, only: PetOnly) -> Int {
+        let left = positionX, right = positionX + petWidth
+        let otherLeft = other.positionX, otherRight = other.positionX + other.petWidth
+        let myDirection: PetDirection =
+            (isMovingLeft && otherLeft < left) || (!isMovingLeft && otherRight > right) ? .inFront : .behind
+        let otherDirection: PetDirection =
+            (other.isMovingLeft && left < otherLeft) || (!other.isMovingLeft && right > otherRight) ? .inFront : .behind
+        let horizontalContext = [PetOnly.horizontal, .window, .taskbar].contains(only)
+
+        // 1. <interact> entries triggered by what the other pet is doing.
+        func usable(_ n: PetNext, direction: PetDirection, trigger: Int) -> Bool {
+            guard n.probability > 0, n.trigger == trigger else { return false }
+            let onlyOK = n.only == only || [.anywhere, .petSide, .verticalPlus].contains(n.only)
+                || (horizontalContext && n.only == .horizontalPlus)
+            return onlyOK && (n.direction == .any || n.direction == direction)
+        }
+        let mine = current.endInteract.filter { usable($0, direction: myDirection, trigger: other.current.id) }
+        let theirs = other.current.endInteract.filter { usable($0, direction: otherDirection, trigger: current.id) }
+        var myNext = mine.isEmpty ? -1 : pet.pick(mine)
+        var otherNext = theirs.isEmpty ? -1 : other.pet.pick(theirs)
+        if myNext >= 0 && otherNext >= 0 {
+            other.startInteraction(otherNext)
+            return myNext
+        }
+
+        // 2. petSide border animations. Pets facing each other prefer one they both have, so they mirror each other.
+        let sameDirection = isMovingLeft == other.isMovingLeft
+            || (isMovingLeft && other.positionX > positionX) || (!isMovingLeft && other.positionX < positionX)
+        let petSideLike: [PetOnly] = [.petSide, .anywhere, .verticalPlus]
+        var common: [PetNext] = []
+        if !sameDirection && mine.isEmpty && theirs.isEmpty {
+            for b in current.endBorder where b.probability > 0 && petSideLike.contains(b.only) {
+                if other.current.endBorder.contains(where: { $0.id == b.id && $0.probability > 0 && petSideLike.contains($0.only) }) {
+                    common.append(b)
+                }
+            }
+        }
+        if !common.isEmpty {
+            myNext = pet.pick(common, where: .petSide)
+            if myNext >= 0 { otherNext = myNext }
+        } else {
+            if mine.isEmpty { myNext = pet.nextBorderAnimation(current.id, where: .petSide) }
+            if theirs.isEmpty && !sameDirection {
+                otherNext = other.pet.nextBorderAnimation(other.current.id, where: .petSide)
+            }
+        }
+        if otherNext >= 0 { other.startInteraction(otherNext) }
+        return myNext
+    }
+
+    /// Called by another pet that ran into this one.
+    private func startInteraction(_ id: Int) {
+        guard !closed, !isDragging, !isTossing else { return }
+        setNewAnimation(id)
+        intervalMs = 1
+        showFrame(index: 0)
     }
 
     // MARK: - Window interaction (ports of FallDetect / FollowWindow)

@@ -32,24 +32,46 @@ struct PetMovement {
     var opacity = 1.0
 }
 
-/// Where the pet must be for a <next> to be eligible (C# TNextAnimation.TOnly).
-struct PetOnly: OptionSet {
-    let rawValue: Int
-    static let taskbar    = PetOnly(rawValue: 0x01)
-    static let window     = PetOnly(rawValue: 0x02)
-    static let horizontal = PetOnly(rawValue: 0x04)
-    static let horizontalPlus = PetOnly(rawValue: 0x06)
-    static let vertical   = PetOnly(rawValue: 0x08)
-    static let anywhere   = PetOnly(rawValue: 0x7F)
+/// Where the pet must be for a <next> to be eligible (C# TNextAnimation.TOnly). Since upstream v2.0 these are
+/// plain values, not bit flags: `matches` holds the selection rule. As a `where` argument, `.anywhere` (NONE)
+/// means "consider every candidate".
+enum PetOnly {
+    case anywhere, taskbar, window, windowSide, horizontal, horizontalPlus, vertical, verticalPlus, petSide
 
     static func parse(_ s: String?) -> PetOnly {
         switch s ?? "" {
         case "taskbar": return .taskbar
         case "window": return .window
+        case "windowSide": return .windowSide
         case "horizontal": return .horizontal
         case "horizontal+": return .horizontalPlus
         case "vertical": return .vertical
-        default: return .anywhere
+        case "vertical+": return .verticalPlus
+        case "petSide": return .petSide
+        default: return .anywhere      // "none", "" and unknown values
+        }
+    }
+
+    /// Port of the filter in Animations.SetNextGeneralAnimation (v2.0+): "none" entries always qualify,
+    /// horizontal+ covers horizontal/window/taskbar, vertical+ covers vertical/windowSide/petSide,
+    /// anything else must match exactly.
+    func isEligible(where place: PetOnly) -> Bool {
+        if self == .anywhere || place == .anywhere || self == place { return true }
+        if self == .horizontalPlus && [.horizontal, .window, .taskbar].contains(place) { return true }
+        if self == .verticalPlus && [.vertical, .windowSide, .petSide].contains(place) { return true }
+        return false
+    }
+}
+
+/// Which side the other pet must be on for an <interact> next (C# TNextAnimation.TDirection).
+enum PetDirection {
+    case any, inFront, behind
+
+    static func parse(_ s: String?) -> PetDirection {
+        switch s ?? "" {
+        case "infront": return .inFront
+        case "behind": return .behind
+        default: return .any
         }
     }
 }
@@ -58,6 +80,9 @@ struct PetNext {
     var id: Int
     var probability: Int
     var only: PetOnly
+    /// <interact> only: the other pet's animation id that triggers this one, and where that pet must be.
+    var trigger = -1
+    var direction = PetDirection.any
 }
 
 struct PetSequence {
@@ -81,6 +106,7 @@ struct PetAnimation {
     var endAnimation: [PetNext] = []
     var endBorder: [PetNext] = []
     var endGravity: [PetNext] = []
+    var endInteract: [PetNext] = []
     var hasGravity = false
     var hasBorder = false
 
@@ -142,6 +168,8 @@ final class PetDefinition {
     var pngData = Data()
     var tilesX = 1
     var tilesY = 1
+    /// <image><skins>: the sprite sheet holds this many equal sets of frames (variants of the pet).
+    var skins = 1
 
     var animations: [Int: PetAnimation] = [:]
     var animationOrder: [Int] = []
@@ -159,23 +187,18 @@ final class PetDefinition {
 
     // MARK: next-animation selection (C# SetNextGeneralAnimation)
 
-    private func pick(_ list: [PetNext], where place: PetOnly) -> Int {
-        guard !list.isEmpty else { return -1 }
-        var total = 0
-        for n in list {
-            if n.only != .anywhere && n.only.intersection(place).isEmpty { continue }
-            total += n.probability
-        }
+    /// Weighted random pick among the eligible entries; -1 if there is none.
+    func pick(_ list: [PetNext], where place: PetOnly = .anywhere) -> Int {
+        let eligible = list.filter { $0.only.isEligible(where: place) }
+        let total = eligible.reduce(0) { $0 + $1.probability }
         guard total > 0 else { return -1 }
         let r = Int.random(in: 1...total)
         var sum = 0
-        var chosen = -1
-        for n in list {
-            if n.only != .anywhere && n.only.intersection(place).isEmpty { continue }
+        for n in eligible {
             sum += n.probability
-            if sum >= r { chosen = n.id; break }
+            if sum >= r { return n.id }
         }
-        return chosen
+        return -1
     }
 
     /// Plays the sound attached to an animation, if any, with its probability (C# Animations.StartSound).

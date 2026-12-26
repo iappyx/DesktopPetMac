@@ -3,7 +3,7 @@
 # VERSION overrides the app version; the release workflow sets it from the git tag (v1.5.0 -> 1.5.0).
 set -euo pipefail
 cd "$(dirname "$0")"
-VERSION="${VERSION:-1.5.0}"
+VERSION="${VERSION:-2.2.0}"
 ARCHS=(--arch arm64 --arch x86_64)
 swift build -c release "${ARCHS[@]}"
 BIN="$(swift build -c release "${ARCHS[@]}" --show-bin-path)/DesktopPet"

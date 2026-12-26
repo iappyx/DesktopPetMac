@@ -106,6 +106,7 @@ enum PetXML {
         guard let image = root.child("image") else { throw PetXMLError.missing("image") }
         pet.tilesX = max(1, image.childInt("tilesx", 1))
         pet.tilesY = max(1, image.childInt("tilesy", 1))
+        pet.skins = max(1, image.childInt("skins", 1))
         guard let pngText = image.childText("png"), let png = decodeBase64(pngText) else {
             throw PetXMLError.missing("image/png")
         }
@@ -166,6 +167,9 @@ enum PetXML {
                 ani.hasGravity = true
                 ani.endGravity = g.all("next").map(parseNext)
             }
+            if let i = node.child("interact") {
+                ani.endInteract = i.all("next").map(parseNext)
+            }
             pet.animations[id] = ani
             pet.animationOrder.append(id)
         }
@@ -207,6 +211,9 @@ enum PetXML {
 
     private static func parseNext(_ node: XMLNode) -> PetNext {
         let id = Int(node.text.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 1
-        return PetNext(id: id, probability: node.attrInt("probability", 100), only: PetOnly.parse(node.attributes["only"]))
+        var next = PetNext(id: id, probability: node.attrInt("probability", 100), only: PetOnly.parse(node.attributes["only"]))
+        if let t = node.attributes["trigger"], let trigger = Int(t.trimmingCharacters(in: .whitespaces)) { next.trigger = trigger }
+        next.direction = PetDirection.parse(node.attributes["direction"])
+        return next
     }
 }
