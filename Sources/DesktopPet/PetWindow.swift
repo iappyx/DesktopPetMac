@@ -87,8 +87,8 @@ final class PetWindow: NSWindow {
             displayIndex = p.displayIndex
             // imageX/imageY are relative to the parent's screen, at its visible top (upstream #166).
             let pb = DesktopGeometry.bounds(ofScreen: p.displayIndex)
-            parentX = Int(p.positionX - Double(pb.minX))
-            parentY = Int(p.positionY + p.offsetY - Double(pb.minY))
+            parentX = PetLimits.int(p.positionX - Double(pb.minX))
+            parentY = PetLimits.int(p.positionY + p.offsetY - Double(pb.minY))
             parentFlipped = !p.isMovingLeft
             isMovingLeft = p.isMovingLeft
             currentSkin = p.currentSkin
@@ -165,6 +165,7 @@ final class PetWindow: NSWindow {
 
     /// Port of FormPet.Play(): choose a spawn point and start.
     func play(forceSpawn: Int = -1) {
+        guard !closed else { return }           // a menu can outlive its pet
         chooseSkin()
         stopTimer()
         animationStep = 0
@@ -190,7 +191,7 @@ final class PetWindow: NSWindow {
         }
         offsetY = 0
         isLeaving = false
-        setNewAnimation(spawn.next)
+        setNewAnimation(max(0, spawn.next))     // a negative id would call play() again, forever
         applyPosition()
         alphaValue = 0
         orderFrontRegardless()
@@ -313,6 +314,7 @@ final class PetWindow: NSWindow {
     // MARK: - Animation switching
 
     private func setNewAnimation(_ id: Int) {
+        guard !closed else { return }           // nothing would ever close the children spawned here
         // Explicit changes (drag, sync, kill, interaction, respawn) replace a queued transition.
         pendingTransition = false
         if pet.animationKill > 0 && current.id == pet.animationKill && !closed { return }
@@ -390,7 +392,8 @@ final class PetWindow: NSWindow {
 
     private func render(_ now: Double) {
         let p = motion.sample(now)
-        let r = CGRect(x: p.x.rounded(), y: p.y.rounded(), width: petWidth, height: petHeight)
+        let r = CGRect(x: PetLimits.coordinate(p.x.rounded()), y: PetLimits.coordinate(p.y.rounded()),
+                       width: petWidth, height: petHeight)
         let target = DesktopGeometry.appKit(r)
         if frame != target { setFrame(target, display: false) }
     }
@@ -458,7 +461,7 @@ final class PetWindow: NSWindow {
         tossVertVel += 1.5 * dt
         var ground = floorY()
         var land = positionY + dy >= ground
-        let windowTop = dy > 0 ? fallDetect(Int(dy.rounded(.up))) : -1
+        let windowTop = dy > 0 ? fallDetect(PetLimits.int(dy.rounded(.up))) : -1
         if windowTop != -1 && Double(windowTop) - petHeight <= ground {
             ground = Double(windowTop) - petHeight
             land = true
@@ -614,7 +617,7 @@ final class PetWindow: NSWindow {
                     newAnimation = true
                 }
             } else {
-                let windowTop = fallDetect(Int(y))
+                let windowTop = fallDetect(PetLimits.int(y))
                 if windowTop > 0 {
                     let next = border(.window)
                     if next >= 0 {

@@ -8,6 +8,7 @@ final class PetManager: NSObject {
     private(set) var pets: [PetWindow] = []
     private var statusItem: NSStatusItem?
     private let defaults = UserDefaults.standard
+    private(set) lazy var localAccess = LocalPetAccess(defaults: defaults)
 
     var scale: Int {
         get { let v = defaults.integer(forKey: "scale"); return v == 0 ? 1 : max(1, min(4, v)) }
@@ -39,7 +40,10 @@ final class PetManager: NSObject {
     }
     var currentPetFolder: String {
         get { defaults.string(forKey: "petFolder") ?? "esheep64" }
-        set { defaults.set(newValue, forKey: "petFolder") }
+        set {
+            defaults.set(newValue, forKey: "petFolder")
+            if !newValue.hasPrefix("/") { localAccess.forget() }
+        }
     }
 
     // MARK: - Pet catalog (downloaded from the upstream repository)
@@ -90,7 +94,7 @@ final class PetManager: NSObject {
     // MARK: - Loading
 
     func loadPet(at url: URL) throws {
-        let data = try Data(contentsOf: url)
+        let data = try PetXML.read(url)
         let def = try PetXML.load(data: data)
         let sh = try SpriteSheet(pet: def)
         removeAllPets()
@@ -299,6 +303,7 @@ final class PetManager: NSObject {
             do {
                 try loadPet(at: url)
                 currentPetFolder = url.path
+                localAccess.remember(url)
                 addPet()
             } catch {
                 presentError(error)
@@ -391,6 +396,13 @@ final class PetManager: NSObject {
         return scroll
     }
 
+    /// READMEs are downloaded, so only web links are clickable: file:, smb:, shortcuts: and other app schemes
+    /// could open local apps or contact other servers.
+    static func isWebLink(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased() else { return false }
+        return (scheme == "https" || scheme == "http") && url.host?.isEmpty == false
+    }
+
     /// Small Markdown renderer for pet READMEs: headings, bullet lists, bold/italic/code and links
     /// (inline Markdown via AttributedString), plus bare URLs. The first "# Title" is dropped, since the
     /// dialog already shows the pet's title.
@@ -438,11 +450,16 @@ final class PetManager: NSObject {
             }
             // Make relative links absolute, and link bare URLs.
             parsed.enumerateAttribute(.link, in: range) { value, r, _ in
-                if let url = value as? URL { parsed.addAttribute(.link, value: url.absoluteURL, range: r) }
+                guard value != nil else { return }
+                if let url = (value as? URL)?.absoluteURL, isWebLink(url) {
+                    parsed.addAttribute(.link, value: url, range: r)
+                } else {
+                    parsed.removeAttribute(.link, range: r)
+                }
             }
             if let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) {
                 for match in detector.matches(in: parsed.string, range: range) {
-                    if let url = match.url, parsed.attribute(.link, at: match.range.location, effectiveRange: nil) == nil {
+                    if let url = match.url, isWebLink(url), parsed.attribute(.link, at: match.range.location, effectiveRange: nil) == nil {
                         parsed.addAttribute(.link, value: url, range: match.range)
                     }
                 }
@@ -569,7 +586,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if let path = localPath {
             do {
-                try manager.loadPet(at: URL(fileURLWithPath: path))
+                // A remembered file is reopened through its sandbox bookmark.
+                if path == manager.currentPetFolder {
+                    try manager.localAccess.withFile(path) { try manager.loadPet(at: $0) }
+                } else {
+                    try manager.loadPet(at: URL(fileURLWithPath: path))
+                }
             } catch {
                 // An explicit argument deserves an error; a remembered file that has since moved does not.
                 if path != manager.currentPetFolder { manager.presentError(error) }
